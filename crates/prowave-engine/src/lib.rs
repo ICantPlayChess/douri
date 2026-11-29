@@ -107,8 +107,8 @@ pub use crate::disk::{
 };
 pub use crate::flac::{encode_flac, write_flac};
 pub use crate::flex::{
-    detect_notes, hz_to_midi, pitch_track, shift_pitch, warp, write_wav, DetectedNote, FlexMode,
-    PitchShift, WarpPoint, MAX_POINTS as MAX_FLEX_POINTS,
+    detect_notes, hz_to_midi, pitch_track, shift_pitch, shift_pitch_keeping, warp, write_wav,
+    DetectedNote, FlexMode, PitchShift, WarpPoint, MAX_POINTS as MAX_FLEX_POINTS,
 };
 pub use crate::flex_pitch_dsp::{
     apply_note_gain_and_envelope, rate_to_semitones, varispeed_rate, FlexPitchNoteParams,
