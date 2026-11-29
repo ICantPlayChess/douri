@@ -2,6 +2,14 @@
 
 What changed in each Dōri release.
 
+## [0.1.0-alpha.12] - 2026-11-29
+
+- **Vortex Pulse & Hornet Compressor**: Ported Vortex Pulse compression sustainer DSP and faceplate (`vortex_pulse.rs`, `vortex_ui.rs`) and Hornet Compressor FET-style peak compressor with faceplate (`hornet_ui.rs`).
+- **Tideway Vocoder & Keep Formants**: Wired Tideway phase-locked vocoder (`prowave-stretch`) to Flex Polyphonic and Flex Pitch with a `Keep Formants` switch.
+- **Adaptive Ruler**: Ruler dynamically numbers bars, beats, divisions, and 16ths as you zoom (`ruler_marks.rs`).
+- **Windows Packaging & Startup Hardening**: Embedded full `VERSIONINFO`, `asInvoker` manifest, Windows 10/11 support, per-monitor DPI awareness, and icon in both `douri.exe` and `Dori-Setup.exe`; static CRT + x86-64 baseline; `AttachConsole` for CLI flags; off-screen/-32000 window position clamping (`window_place.rs`); updated `Settings > Apps` metadata and `docs/WINDOWS_SIGNING_AND_TESTING.md`.
+- **UI & Docs**: Restored dark widget `bg_fill` in `theme.rs` so checkboxes and radio buttons stay clearly visible (including in the Project Chooser); added `.github/copilot-instructions.md`.
+
 ## [0.1.0-alpha.11] - 2026-11-28
 
 - **Eclipsa Audio Spatial Engine & 3-Pane Panner**: Zero-allocation `eclipsa.rs` 7.1.2 / 7.1.4 spatial renderer and binaural downmixer, `Eclipsa Audio` Master Renderer, `3D Object Panner`, `Surround Panner` UI, Startup Screen surround format, and MCP spatial tools.

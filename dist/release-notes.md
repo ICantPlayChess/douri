@@ -1,45 +1,38 @@
-### Dōri v0.1.0-alpha.11
+### Dōri v0.1.0-alpha.12
 
-Welcome to Dōri (道理) v0.1.0-alpha.11, a pure-Rust cross-platform digital audio workstation.
+Welcome to Dōri (道理) v0.1.0-alpha.12, a pure-Rust cross-platform digital audio workstation.
 
 #### Downloads & Release Packages
 
 | Platform / Format | File |
 | --- | --- |
-| Windows x86_64 (Guided Installer) | `Dori-Setup-0.1.0-alpha.11-x86_64.exe` |
-| Windows x86_64 (Portable ZIP) | `Dori-0.1.0-alpha.11-win64-portable.zip` |
-| Linux x86_64 (Standalone AppImage Installer) | `Dori-Setup-0.1.0-alpha.11-x86_64.AppImage` |
-| Linux x86_64 (Portable Tarball) | `Dori-0.1.0-alpha.11-linux-x86_64-portable.tar.gz` |
-| Fedora / RHEL / openSUSE (RPM) | `dori-0.1.0-alpha.11-1.x86_64.rpm` |
+| Windows x86_64 (Guided Installer) | `Dori-Setup-0.1.0-alpha.12-x86_64.exe` |
+| Windows x86_64 (Portable ZIP) | `Dori-0.1.0-alpha.12-win64-portable.zip` |
+| Linux x86_64 (Standalone AppImage Installer) | `Dori-Setup-0.1.0-alpha.12-x86_64.AppImage` |
+| Linux x86_64 (Portable Tarball) | `Dori-0.1.0-alpha.12-linux-x86_64-portable.tar.gz` |
+| Fedora / RHEL / openSUSE (RPM) | `dori-0.1.0-alpha.12-1.x86_64.rpm` |
 | Checksums | `SHA256SUMS.txt` |
 
-## What's new in 0.1.0-alpha.11
+> **Windows SmartScreen Notice:** The Windows `.exe` binaries (`Dori-Setup-0.1.0-alpha.12-x86_64.exe` and `douri.exe`) are **not Authenticode-signed yet** (open-source code signing via SignPath is planned). Because they are unsigned, Windows SmartScreen may show *"Windows protected your PC"* on first launch — this is expected for new unsigned releases and is safe to bypass by clicking **More info** -> **Run anyway**. Both executables embed full publisher metadata (`VERSIONINFO`), an `asInvoker` manifest (no admin elevation), and static CRT linkage (`docs/WINDOWS_SIGNING_AND_TESTING.md`).
 
-### Spatial Audio (Eclipsa Audio 7.1.2 / 7.1.4)
-- Zero-allocation `eclipsa.rs` 3D Object / Surround Panner DSP and Binaural downmixer.
-- `Eclipsa Audio` Master Renderer, `3D Object Panner`, and `Surround Panner` UI, Startup Screen surround format selector, `Project Settings > Audio`, `Mix > Eclipsa Audio…`, and MCP spatial tools.
+## What's new in 0.1.0-alpha.12
 
-### Session Player & Step Sequencer
-- Revamped Session Player engine (`Keyboard`, `Bass`, `Drummer`) with 5-tab Logic Pro-style editor, Chord ID, New Track style integration, and compact empty Session Player bar.
-- Redesigned Step Sequencer with centered tools, yellow sliders, and expanded row spacing.
+### DSP & Effects
+- **Vortex Pulse**: Ported the Vortex Pulse compression sustainer DSP (`vortex_pulse.rs`), golden test suite, and custom pedal faceplate (`vortex_ui.rs`).
+- **Hornet Compressor**: Ported the Hornet FET-style peak compressor (`FxKind::FetComp`) and custom faceplate (`hornet_ui.rs`).
 
-### Marbble DSP, Synths, Sampler & prowave-dsp-kit
-- Ported Marbble PDC and 17 built-in effects (`marbble-dsp`), 6 synthesizers (`Tre`, `Sei`, `Cinque`, `Uno`, `Sedici`, `Onda`), multisample Sampler with auto-mapping, crossfade loops, and SFZ support, per-strip PDC latency readouts in Mixer, and embedded WebKit2 WebView instrument panels.
-- Ported `prowave-dsp-kit` (`matrix4`, `matrix4_mb`, `Mosaic Decimator`, `Dustbowl Lo-Fi`, `Kestrel EQ`) and upstream `fabox-os` plugin-host, capture, and meter readability improvements.
+### Time, Pitch & Timeline
+- **Tideway Vocoder & Keep Formants**: Wired the Tideway phase-locked vocoder (`prowave-stretch`) to Flex Polyphonic and Flex Pitch with a `Keep Formants` toggle.
+- **Adaptive Ruler**: The timeline ruler dynamically numbers bars, beats, divisions, and 16ths as you zoom (`ruler_marks.rs`).
 
-### Audio Track Editor, PitchNet & Audio Cleanup
-- Replaced Flex Pitch with a themed Audio Track Editor (`#141518` canvas, deterministic top-edge resize, Audacity-ported DC Offset / De-Click / Denoise tools, and aubio-ported onset/YIN pitch analysis).
-- Added 1-click external PitchNet launcher with region audio loading, DAW auto-pause, single-instance guard, and automatic language sync.
+### Windows Packaging & Startup Hardening
+- Embedded complete `VERSIONINFO` (`CompanyName`, `ProductName`, `FileDescription`, `OriginalFilename`, `LegalCopyright`, packed version), `asInvoker` application manifest, Windows 10/11 `supportedOS` GUIDs, `permonitorv2` DPI awareness, and icon in both `douri.exe` and `Dori-Setup.exe`.
+- Configured x86-64 baseline and static CRT (`+crt-static`) for Windows builds so no external VC++ redistributable is required.
+- Added `AttachConsole(ATTACH_PARENT_PROCESS)` for CLI flags (`--version`, `--report`, `--help`), explicit `.with_visible(true)` viewport creation, and off-screen / `-32000` minimized coordinate clamping (`window_place.rs`).
+- Updated `Settings > Apps` uninstall metadata to derive `DisplayVersion` from `CARGO_PKG_VERSION` and added `docs/WINDOWS_SIGNING_AND_TESTING.md`.
 
-### Plugin Hosting, Playback & Format Support
-- Ported Linux LV2 plugin hosting and native LV2 editor UI support (optional `lv2` feature).
-- Unified case-insensitive WAV/FLAC/OGG/AIFF/MP3/OPUS import and browser drag-and-drop.
-- Fixed reverse disk streaming choppiness (`65_536`-frame reverse cache + compressed seek overshoot recovery) and JUCE VST3 X11 `RunLoop` event pumping.
-
-### UI, Configuration & Localization
-- Added Logic Pro auto-unlatching **Catch Playhead** (`Scroll in Play`) across Tracks Area, Piano Roll, and Audio Track Editor.
-- Separated `~/.config/douri` from `prowave` with a one-time migration prompt covering Pro-Wave and older Dōri versions.
-- Added full **Bahasa Melayu (`ms`)** UI and installer translation (20 supported languages).
-- Improved slider visibility with white unfilled rails/handles and Logic blue trailing fill.
+### UI & Project Hygiene
+- Restored dark widget `bg_fill` in `theme.rs` so checkboxes (`Use musical grid`) and radio buttons (`Major` / `Minor`) render with crisp white-on-dark contrast in the Project Chooser and across the DAW.
+- Added `.github/copilot-instructions.md` documenting architecture, `#![forbid(alloc)]`, and 20-locale guardrails.
 
 Licensed under the GNU General Public License v3 or later.

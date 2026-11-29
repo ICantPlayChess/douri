@@ -68,6 +68,7 @@ Verify `dist/SHA256SUMS.txt` matches the generated files (`(cd dist && sha256sum
    - Intro: `Welcome to Dōri (道理) v<VERSION>, a pure-Rust cross-platform digital audio workstation.`
    - `#### Downloads & Release Packages` table listing all 6 assets (`Dori-Setup-<VERSION>-x86_64.exe`, `Dori-<VERSION>-win64-portable.zip`, `Dori-Setup-<VERSION>-x86_64.AppImage`, `Dori-<VERSION>-linux-x86_64-portable.tar.gz`, `dori-<VERSION>-1.x86_64.rpm`, `SHA256SUMS.txt`).
    - `## What's new in <VERSION>` grouped by feature area.
+   - **Windows SmartScreen notice** (until Authenticode code signing via SignPath is enabled): include a short note explaining that the Windows `.exe` binaries are not code-signed yet, so Windows SmartScreen may display *"Windows protected your PC"* — click **More info** -> **Run anyway**; both `douri.exe` and `Dori-Setup.exe` embed full publisher metadata and an `asInvoker` manifest (see `docs/WINDOWS_SIGNING_AND_TESTING.md`).
    - Footer: `Licensed under the GNU General Public License v3 or later.`
 3. Publish the GitHub Release with all 6 assets attached:
    ```bash
