@@ -1,2 +1,12 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Windows releases are built for the x86-64 baseline, not for whatever CPU the build machine
+# has: a build made on a new machine must still start on an older Windows 10 one. The C runtime
+# is linked statically, so the program does not need the Visual C++ redistributable
+# (VCRUNTIME140.dll) installed, which a fresh Windows 10 machine does not always have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64", "-C", "target-feature=+crt-static"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-cpu=x86-64"]

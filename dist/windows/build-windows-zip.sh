@@ -2,7 +2,10 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-VERSION="0.3.0"
+# The version the workspace declares, not a copy of it: a stale number in the file name makes
+# an update look like a different program to Windows and to the updater.
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml" | head -1)"
+VERSION="${VERSION:-0.0.0}"
 DIST_DIR="$ROOT/dist"
 PKG_DIR="$DIST_DIR/douri-v${VERSION}-windows-x86_64"
 OUT_ZIP="$DIST_DIR/douri-v${VERSION}-windows-x86_64.zip"
