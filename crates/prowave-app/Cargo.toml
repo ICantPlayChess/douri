@@ -81,6 +81,11 @@ rhai = { version = "1", features = ["no_module"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# `AttachConsole`: a release build is a GUI program, and printing from a terminal needs the
+# terminal it was started from (see src/windows_console.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 # The menus in the macOS system menu bar (see src/native_menu.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "=0.21.0", default-features = false }

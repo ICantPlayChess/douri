@@ -360,42 +360,58 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $pkg = "prowave-windows-x86_64"
+          $pkg = "douri-windows-x86_64"
           New-Item -ItemType Directory -Force $pkg | Out-Null
-          Copy-Item target/release/prowave.exe, LICENSE $pkg
+          Copy-Item target/release/douri.exe, LICENSE $pkg
           Copy-Item dist/windows/README.txt "$pkg/README.txt"
           Compress-Archive -Path $pkg -DestinationPath "$pkg.zip" -Force
-      - name: Check zip contents
+      # The PE resources are what Explorer shows and what SmartScreen and Defender read: the
+      # publisher, product, file name and manifest elevation level. A build without them is
+      # exactly what the Defender ML heuristics quarantine (docs/WINDOWS_SIGNING_AND_TESTING.md).
+      - name: Check the executable's resources and manifest
         shell: pwsh
         run: |
           $out = Join-Path $env:RUNNER_TEMP "zipcheck"
-          Expand-Archive prowave-windows-x86_64.zip $out
-          foreach ($f in 'prowave.exe', 'README.txt', 'LICENSE') {
-            if (-not (Test-Path (Join-Path $out "prowave-windows-x86_64/$f"))) { throw "the zip is missing $f" }
+          Expand-Archive douri-windows-x86_64.zip $out
+          $root = Join-Path $out "douri-windows-x86_64"
+          foreach ($f in 'douri.exe', 'README.txt', 'LICENSE') {
+            if (-not (Test-Path (Join-Path $root $f))) { throw "the zip is missing $f" }
           }
-          $exe = Get-Item (Join-Path $out "prowave-windows-x86_64/prowave.exe")
-          "$($exe.VersionInfo.ProductName), $($exe.Length) bytes"
-          # build.rs embeds the icon and the product name; a missing resource means it did not run.
-          if ($exe.VersionInfo.ProductName -ne 'Pro Wave') { throw "the icon/version resource is missing" }
+          $exe = Get-Item (Join-Path $root "douri.exe")
+          $v = $exe.VersionInfo
+          "$($v.CompanyName) / $($v.ProductName) $($v.FileVersion), $($exe.Length) bytes"
+          if ($v.CompanyName -ne 'triadwoozie') { throw "CompanyName is '$($v.CompanyName)'" }
+          # 'Dōri' has a macron, so compare the shape rather than the ASCII spelling.
+          if ($v.ProductName -notmatch '^D.ri$') { throw "ProductName is '$($v.ProductName)'" }
+          if (-not $v.FileDescription) { throw "FileDescription is empty" }
+          if ($v.OriginalFilename -ne 'douri.exe') { throw "OriginalFilename is '$($v.OriginalFilename)'" }
+          if ($v.LegalCopyright -notmatch 'GPL') { throw "LegalCopyright is '$($v.LegalCopyright)'" }
+          # The manifest is a plain XML resource in the image, so its text is in the file.
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ($text -notmatch 'level="asInvoker"') { throw "the manifest does not ask for asInvoker" }
+          if ($text -match 'requireAdministrator') { throw "the manifest asks for elevation" }
+          if ($text -notmatch 'supportedOS') { throw "the manifest names no supported Windows versions" }
+          if ($text -notmatch 'longPathAware') { throw "the manifest has no long path setting" }
+          "the resources and the asInvoker manifest are in douri.exe, unsigned"
       # Starts the program and checks it is still running after 15 s. The runner may have no
       # usable GPU or sound card, so this is reported but does not block the release.
       - name: Launch smoke test
         continue-on-error: true
         shell: pwsh
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP "zipcheck/prowave-windows-x86_64/prowave.exe"
+          $exe = Join-Path $env:RUNNER_TEMP "zipcheck/douri-windows-x86_64/douri.exe"
           $p = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) {
-            Write-Output "::error::prowave exited early with code $($p.ExitCode)"
+            Write-Output "::error::douri exited early with code $($p.ExitCode)"
             exit 1
           }
           Stop-Process -Id $p.Id -Force
-          "prowave was still running after 15 s"
+          "douri was still running after 15 s"
       - uses: actions/upload-artifact@v4
         with:
-          name: prowave-windows-x86_64
-          path: prowave-windows-x86_64.zip
+          name: douri-windows-x86_64
+          path: douri-windows-x86_64.zip
           if-no-files-found: error
 
   # Only for a pushed version tag, and only when every package above was built.

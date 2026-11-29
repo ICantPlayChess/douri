@@ -457,12 +457,36 @@ fn configure_system_integration(target_dir: &Path, installed_exe: &Path) -> Resu
         if let Ok((uninstall, _)) =
             hkcu.create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Dori")
         {
+            // Settings > Apps reads these to show the program's name, version, publisher and
+            // size. Without them (or with a version typed by hand, which goes stale) it shows
+            // an unnamed entry or nothing at all.
             let _ = uninstall.set_value("DisplayName", &"Dōri");
-            let _ = uninstall.set_value("DisplayVersion", &"0.1.0-alpha.11");
+            let _ = uninstall.set_value("DisplayVersion", &env!("CARGO_PKG_VERSION"));
             let _ = uninstall.set_value("Publisher", &"triadwoozie");
+            let _ = uninstall.set_value(
+                "Comments",
+                &"Dōri digital audio workstation (GPL-3.0-or-later)",
+            );
             let _ = uninstall.set_value("InstallLocation", &target_dir.to_string_lossy().as_ref());
             let _ = uninstall.set_value("DisplayIcon", &exe_str);
             let _ = uninstall.set_value("UninstallString", &format!("\"{exe_str}\" --uninstall"));
+            // "No" for Modify and Repair: the installer has no pages for them, and pointing at
+            // the installer again would reinstall over the user's project defaults.
+            let _ = uninstall.set_value("NoModify", &1u32);
+            let _ = uninstall.set_value("NoRepair", &1u32);
+            if let Ok(exe_path) = std::env::current_exe() {
+                let _ = uninstall.set_value("InstallSource", &exe_path.to_string_lossy().as_ref());
+            }
+            // The installed program's own folder, so Windows can size the entry.
+            let mut size_kb = 0u32;
+            if let Ok(entries) = std::fs::read_dir(target_dir) {
+                for entry in entries.flatten() {
+                    if let Ok(meta) = entry.metadata() {
+                        size_kb = size_kb.saturating_add((meta.len() / 1024) as u32);
+                    }
+                }
+            }
+            let _ = uninstall.set_value("EstimatedSize", &size_kb);
         }
     }
 

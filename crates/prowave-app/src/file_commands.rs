@@ -526,6 +526,8 @@ pub(crate) mod tests {
             touchpad_guard: crate::touchpad_guard::TouchpadGuard::new(),
             plugins: crate::plugins::PluginHost::new(),
             autosave: crate::autosave::Autosave::default(),
+            window_pos: None,
+            window_pos_saved: std::time::Instant::now(),
         }
     }
 
