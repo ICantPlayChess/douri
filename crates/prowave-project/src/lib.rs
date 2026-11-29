@@ -214,6 +214,9 @@ pub struct FlexDoc {
     pub pitch: Vec<FlexPitchDoc>,
     /// The Pitch Editor's note edits, when the region has any.
     pub melody: Option<MelodyDoc>,
+    /// Flex Pitch keeps the formants of a voice in place (older files: off, the formants
+    /// move with the pitch).
+    pub keep_formants: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
