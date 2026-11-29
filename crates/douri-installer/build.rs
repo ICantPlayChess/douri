@@ -41,10 +41,7 @@ fn main() {
             .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed_version)
             .set("CompanyName", "triadwoozie")
             .set("ProductName", "Dōri Setup")
-            .set(
-                "FileDescription",
-                "Dōri Digital Audio Workstation Setup",
-            )
+            .set("FileDescription", "Dōri Digital Audio Workstation Setup")
             .set("OriginalFilename", "douri-installer.exe")
             .set("InternalName", "douri-installer")
             .set("FileVersion", pkg_version)

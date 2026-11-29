@@ -555,7 +555,9 @@ mod tests {
         let s = Session::start(root.path()).unwrap();
         let later = modified(&original).unwrap() + Duration::from_secs(60);
         write(s.dir(), &snapshot(&dirty_project(), Some(&original))).unwrap();
-        File::open(s.dir().join(COPY))
+        File::options()
+            .write(true)
+            .open(s.dir().join(COPY))
             .unwrap()
             .set_modified(later)
             .unwrap();
@@ -616,7 +618,9 @@ mod tests {
         let s = Session::start(root.path()).unwrap();
         write(s.dir(), &snapshot(&dirty_project(), None)).unwrap();
         let old = s.crash();
-        File::open(old.join(COPY))
+        File::options()
+            .write(true)
+            .open(old.join(COPY))
             .unwrap()
             .set_modified(now - MAX_AGE - Duration::from_secs(60))
             .unwrap();
@@ -628,7 +632,9 @@ mod tests {
         let s = Session::start(root.path()).unwrap();
         write(s.dir(), &snapshot(&dirty_project(), Some(&original))).unwrap();
         let stale = s.crash();
-        File::open(stale.join(COPY))
+        File::options()
+            .write(true)
+            .open(stale.join(COPY))
             .unwrap()
             .set_modified(now - Duration::from_secs(3600))
             .unwrap();
@@ -663,7 +669,9 @@ mod tests {
             let s = Session::start(root.path()).unwrap();
             write(s.dir(), &snapshot(&dirty_project(), None)).unwrap();
             let dir = s.crash();
-            File::open(dir.join(COPY))
+            File::options()
+                .write(true)
+                .open(dir.join(COPY))
                 .unwrap()
                 .set_modified(now - Duration::from_secs(age))
                 .unwrap();
