@@ -1093,3 +1093,5 @@ Denoise = Buang Hingar
 External PitchNet ready = PitchNet luaran sedia
 External VST3 / Standalone plugin = Pemalam VST3 / Kendiri luaran
 PitchNet Editor = Penyunting PitchNet
+Keep Formants = Kekalkan Formant
+Let Formants Follow Pitch = Biarkan Formant Mengikut Nada

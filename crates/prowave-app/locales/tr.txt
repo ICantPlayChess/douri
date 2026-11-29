@@ -1091,3 +1091,5 @@ Denoise = Denoise
 External PitchNet ready = External PitchNet ready
 External VST3 / Standalone plugin = External VST3 / Standalone plugin
 PitchNet Editor = PitchNet Editor
+Keep Formants = Formantları Koru
+Let Formants Follow Pitch = Formantlar Perdeyi Takip Etsin

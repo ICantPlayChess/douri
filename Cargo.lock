@@ -3764,6 +3764,7 @@ dependencies = [
  "memmap2",
  "mi-dsp",
  "mi-plaits-dsp",
+ "prowave-stretch",
  "rtrb",
  "rustysynth",
  "symphonia",
@@ -3873,6 +3874,9 @@ dependencies = [
 [[package]]
 name = "prowave-stretch"
 version = "0.1.0-alpha.11"
+dependencies = [
+ "realfft",
+]
 
 [[package]]
 name = "prowave-vamp"

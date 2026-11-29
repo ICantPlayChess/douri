@@ -49,7 +49,6 @@ pub enum FxKind {
     Decimator,
     /// Dustbowl Lo-Fi: worn tape and dusty vinyl (see [`crate::dustbowl`]).
     LoFi,
-<<<<<<< HEAD
     /// Lemon Limiter: FL Fruity Limiter recreation from Lemon Studio.
     LemonLimiter,
     /// Lemon Soft Clipper: FL Soft Clipper recreation from Lemon Studio.
@@ -778,7 +777,6 @@ impl FxKind {
         FxKind::KestrelEq,
         FxKind::Decimator,
         FxKind::LoFi,
-<<<<<<< HEAD
         FxKind::LemonLimiter,
         FxKind::LemonClip,
         FxKind::LemonDist,
@@ -853,7 +851,6 @@ impl FxKind {
             FxKind::KestrelEq => "Kestrel EQ",
             FxKind::Decimator => "Mosaic Decimator",
             FxKind::LoFi => "Dustbowl Lo-Fi",
-<<<<<<< HEAD
             FxKind::LemonLimiter => "Lemon Limiter",
             FxKind::LemonClip => "Lemon Soft Clipper",
             FxKind::LemonDist => "Lemon Fast Dist",
@@ -930,7 +927,6 @@ impl FxKind {
                 FxKind::Decimator
             }
             "dustbowl lo-fi" | "dustbowl" | "lo-fi" | "lofi" | "lo fi" => FxKind::LoFi,
-<<<<<<< HEAD
             "lemon limiter" => FxKind::LemonLimiter,
             "lemon soft clipper" | "lemon clip" | "soft clipper" => FxKind::LemonClip,
             "lemon fast dist" | "lemon fast distortion" | "fast dist" | "fast distortion" => {
@@ -989,7 +985,6 @@ impl FxKind {
             FxKind::KestrelEq => &KESTREL_PARAMS,
             FxKind::Decimator => &MOSAIC_PARAMS,
             FxKind::LoFi => &DUSTBOWL_PARAMS,
-<<<<<<< HEAD
             FxKind::LemonLimiter => &LEMON_LIMITER_PARAMS,
             FxKind::LemonClip => &LEMON_CLIP_PARAMS,
             FxKind::LemonDist => &LEMON_DIST_PARAMS,
@@ -2056,6 +2051,14 @@ enum State {
     KestrelEq(Box<KestrelState>),
     Mosaic(Box<MosaicState>),
     Dust(Box<DustState>),
+    LemonLimiter(Box<LemonLimiterState>),
+    LemonClip(LemonClipState),
+    LemonDist(Box<LemonDistState>),
+    LemonTransient(Box<LemonTransientState>),
+    LemonDelay(Box<LemonDelayState>),
+    LemonReverb(Box<LemonReverbState>),
+    FreqShifter(Box<crate::freq_shifter::FreqShifterNode>),
+    AutoPan(Box<crate::auto_pan::AutoPanNode>),
     PitchCorrection(Box<PitchCorrectionState>),
     Marbble(Box<MarbbleState>),
     Hornet(Box<HornetState>),
@@ -2267,7 +2270,6 @@ impl Fx {
             FxKind::KestrelEq => State::KestrelEq(Box::new(KestrelState::new())),
             FxKind::Decimator => State::Mosaic(Box::new(MosaicState::new())),
             FxKind::LoFi => State::Dust(Box::new(DustState::new(sr))),
-<<<<<<< HEAD
             FxKind::LemonLimiter => State::LemonLimiter(Box::new(LemonLimiterState::new(sr))),
             FxKind::LemonClip => State::LemonClip(LemonClipState::new(&params)),
             FxKind::LemonDist => State::LemonDist(Box::new(LemonDistState::new(sr, &params))),
