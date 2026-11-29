@@ -349,53 +349,57 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Windows x64 zip
+    name: Windows x64 zip and installer
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build
-        run: cargo build --release -p douri
-      - name: Package
+      - name: Build and package Windows artifacts
+        run: cargo xtask package-installers
+      - name: Check zip and installer metadata
         shell: pwsh
         run: |
-          $pkg = "prowave-windows-x86_64"
-          New-Item -ItemType Directory -Force $pkg | Out-Null
-          Copy-Item target/release/prowave.exe, LICENSE $pkg
-          Copy-Item dist/windows/README.txt "$pkg/README.txt"
-          Compress-Archive -Path $pkg -DestinationPath "$pkg.zip" -Force
-      - name: Check zip contents
-        shell: pwsh
-        run: |
+          $version = (Select-String -Path crates/prowave-app/Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $zipPath = "dist/Dori-$version-win64-portable.zip"
+          $setupPath = "dist/Dori-Setup-$version-x86_64.exe"
+          if (-not (Test-Path $zipPath)) { throw "missing $zipPath" }
+          if (-not (Test-Path $setupPath)) { throw "missing $setupPath" }
           $out = Join-Path $env:RUNNER_TEMP "zipcheck"
-          Expand-Archive prowave-windows-x86_64.zip $out
-          foreach ($f in 'prowave.exe', 'README.txt', 'LICENSE') {
-            if (-not (Test-Path (Join-Path $out "prowave-windows-x86_64/$f"))) { throw "the zip is missing $f" }
+          Expand-Archive $zipPath $out
+          $folder = "Dori-$version-win64-portable"
+          foreach ($f in 'douri.exe', 'README.txt', 'LICENSE') {
+            if (-not (Test-Path (Join-Path $out "$folder/$f"))) { throw "the zip is missing $f" }
           }
-          $exe = Get-Item (Join-Path $out "prowave-windows-x86_64/prowave.exe")
-          "$($exe.VersionInfo.ProductName), $($exe.Length) bytes"
-          # build.rs embeds the icon and the product name; a missing resource means it did not run.
-          if ($exe.VersionInfo.ProductName -ne 'Pro Wave') { throw "the icon/version resource is missing" }
+          $exe = Get-Item (Join-Path $out "$folder/douri.exe")
+          "$($exe.VersionInfo.ProductName), $($exe.VersionInfo.CompanyName), $($exe.Length) bytes"
+          if ($exe.VersionInfo.ProductName -ne 'Dōri') { throw "ProductName resource is missing" }
+          if ($exe.VersionInfo.CompanyName -ne 'triadwoozie') { throw "CompanyName resource is missing" }
+          if ($exe.VersionInfo.OriginalFilename -ne 'douri.exe') { throw "OriginalFilename resource is missing" }
+          $setup = Get-Item $setupPath
+          if ($setup.VersionInfo.ProductName -ne 'Dōri Setup') { throw "Installer ProductName resource is missing" }
       # Starts the program and checks it is still running after 15 s. The runner may have no
       # usable GPU or sound card, so this is reported but does not block the release.
       - name: Launch smoke test
         continue-on-error: true
         shell: pwsh
         run: |
-          $exe = Join-Path $env:RUNNER_TEMP "zipcheck/prowave-windows-x86_64/prowave.exe"
+          $version = (Select-String -Path crates/prowave-app/Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $exe = Join-Path $env:RUNNER_TEMP "zipcheck/Dori-$version-win64-portable/douri.exe"
           $p = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 15
           if ($p.HasExited) {
-            Write-Output "::error::prowave exited early with code $($p.ExitCode)"
+            Write-Output "::error::douri exited early with code $($p.ExitCode)"
             exit 1
           }
           Stop-Process -Id $p.Id -Force
-          "prowave was still running after 15 s"
+          "douri was still running after 15 s"
       - uses: actions/upload-artifact@v4
         with:
-          name: prowave-windows-x86_64
-          path: prowave-windows-x86_64.zip
+          name: douri-windows-x86_64
+          path: |
+            dist/Dori-*-win64-portable.zip
+            dist/Dori-Setup-*-x86_64.exe
           if-no-files-found: error
 
   # Only for a pushed version tag, and only when every package above was built.

@@ -3014,6 +3014,70 @@ fn print_help() {
     );
 }
 
+/// Uninstalls per-user shortcuts, file associations, and registry entries on Windows.
+fn run_windows_uninstall() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let install_loc: Option<std::path::PathBuf> = hkcu
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Dori")
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("InstallLocation").ok())
+            .map(std::path::PathBuf::from);
+
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let lnk = std::path::PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Dōri.lnk");
+            let _ = std::fs::remove_file(lnk);
+        }
+
+        if let Ok(userprofile) = std::env::var("USERPROFILE") {
+            let lnk = std::path::PathBuf::from(userprofile)
+                .join("Desktop")
+                .join("Dōri.lnk");
+            let _ = std::fs::remove_file(lnk);
+        }
+
+        for subkey in [
+            "Software\\Classes\\.douri",
+            "Software\\Classes\\.prowave",
+            "Software\\Classes\\Dori.Project",
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Dori",
+        ] {
+            let _ = hkcu.delete_subkey_all(subkey);
+        }
+
+        if let Some(dir) = install_loc {
+            if let Ok(exe_path) = std::env::current_exe() {
+                if exe_path.parent().is_some_and(|p| p == dir) {
+                    let _ = std::fs::remove_file(dir.join("README.txt"));
+                    let _ = std::fs::remove_file(dir.join("LICENSE"));
+                    let dir_str = dir.to_string_lossy();
+                    let script = format!("ping 127.0.0.1 -n 4 > nul & rmdir /s /q \"{dir_str}\"");
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", &script])
+                        .current_dir(std::env::temp_dir())
+                        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                        .spawn();
+                }
+            }
+        }
+        println!("Dōri has been uninstalled.");
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("--uninstall is only supported on Windows.");
+    }
+}
+
 fn is_project_path(a: &std::ffi::OsStr) -> bool {
     let p = std::path::Path::new(a);
     crate::logicx::is_bundle(p)
@@ -3110,6 +3174,10 @@ fn main() -> eframe::Result {
     }
     if flag("--help") || flag("-h") {
         print_help();
+        return Ok(());
+    }
+    if flag("--uninstall") {
+        run_windows_uninstall();
         return Ok(());
     }
     if flag("--report") {

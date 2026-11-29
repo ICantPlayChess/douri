@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=DOURI_PAYLOAD_ZIP");
+    println!("cargo:rerun-if-changed=assets/douri.ico");
+    println!("cargo:rerun-if-changed=assets/douri-installer.manifest");
+
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let dest_payload = out_dir.join("payload.zip");
 
@@ -25,12 +28,33 @@ fn main() {
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        let major: u64 = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0);
+        let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(1);
+        let patch: u64 = env!("CARGO_PKG_VERSION_PATCH").parse().unwrap_or(0);
+        let packed_version = (major << 48) | (minor << 32) | (patch << 16);
+
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/douri.ico")
+            .set_manifest_file("assets/douri-installer.manifest")
+            .set_version_info(winresource::VersionInfo::FILEVERSION, packed_version)
+            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed_version)
+            .set("CompanyName", "triadwoozie")
             .set("ProductName", "Dōri Setup")
-            .set("FileDescription", "Dōri Setup");
+            .set(
+                "FileDescription",
+                "Dōri Digital Audio Workstation Setup",
+            )
+            .set("OriginalFilename", "douri-installer.exe")
+            .set("InternalName", "douri-installer")
+            .set("FileVersion", pkg_version)
+            .set("ProductVersion", pkg_version)
+            .set(
+                "LegalCopyright",
+                "Copyright (C) 2026 triadwoozie and Pro-Wave contributors (GPL-3.0-or-later)",
+            );
         if let Err(e) = res.compile() {
-            println!("cargo:warning=could not embed Windows installer icon: {e}");
+            println!("cargo:warning=could not embed Windows installer resources: {e}");
         }
     }
 }

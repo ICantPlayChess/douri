@@ -1224,6 +1224,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "winit",
+ "winreg",
  "winresource",
  "zip",
 ]
