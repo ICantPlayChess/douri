@@ -73,7 +73,8 @@ fn family(kind: FxKind) -> (Family, &'static str, Color32) {
         | FxKind::LemonLimiter
         | FxKind::LemonClip
         | FxKind::LemonTransient
-        | FxKind::FetComp => (Family::Dynamics, "Dynamics", DYN_AMBER),
+        | FxKind::FetComp
+        | FxKind::VortexPulse => (Family::Dynamics, "Dynamics", DYN_AMBER),
         FxKind::Reverb | FxKind::LemonReverb => (Family::Space, "Space", SPACE_VIOLET),
         FxKind::Delay | FxKind::Chorus | FxKind::Phaser | FxKind::LemonDelay => {
             (Family::Time, "Time", TIME_BLUE)
@@ -177,6 +178,15 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
             input_level,
         );
         finish(p, s, ti, slot, insert, edited, edits, open);
+        return;
+    }
+    if insert.kind == FxKind::VortexPulse {
+        // Vortex Pulse is a pedal: its window is the pedal's face.
+        #[allow(deprecated)]
+        let id = egui::Id::new(("vortex_window", ti, slot));
+        let out =
+            crate::vortex_ui::window(ctx, &insert, track, slot, p.position_beats, id, reduction);
+        finish(p, s, ti, slot, insert, out.edited, out.edits, out.open);
         return;
     }
     if insert.kind == FxKind::FetComp {
@@ -753,6 +763,7 @@ fn visual(ui: &mut Ui, insert: &Insert, reduction: f32, beat: f64, accent: Color
         FxKind::LemonClip => lemon_clip_panel(ui, &params, accent),
         FxKind::LemonTransient => lemon_transient_panel(ui, &params, accent),
         FxKind::LemonReverb => lemon_reverb_panel(ui, &params, accent),
+        FxKind::VortexPulse => {}
         FxKind::PitchCorrection
         | FxKind::Amp
         | FxKind::Reverb
@@ -1132,6 +1143,9 @@ pub(crate) fn param_text(kind: FxKind, info: &ParamInfo, v: f32) -> String {
         if let Some(text) = kestrel_text(info.name, v) {
             return text;
         }
+    }
+    if kind == FxKind::VortexPulse && info.name == "VCA" {
+        return prowave_engine::vortex_pulse::VCA_NAMES[usize::from(v >= 0.5)].to_string();
     }
     if kind == FxKind::FetComp {
         if let Some(text) = hornet_text(info.name, v) {
