@@ -31,6 +31,7 @@ pub mod flex_pitch_dsp;
 pub mod freq_shifter;
 mod fx;
 mod gain_smoothing;
+pub mod hornet;
 pub mod hydrogen;
 pub mod ir_file;
 pub mod kestrel_eq;

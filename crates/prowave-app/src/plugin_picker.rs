@@ -54,7 +54,8 @@ pub fn category(kind: FxKind) -> &'static str {
         | FxKind::Limiter
         | FxKind::LemonLimiter
         | FxKind::LemonClip
-        | FxKind::LemonTransient => "Dynamics",
+        | FxKind::LemonTransient
+        | FxKind::FetComp => "Dynamics",
         FxKind::ChannelEq | FxKind::MultiEq | FxKind::PultEq | FxKind::KestrelEq => "EQ",
         FxKind::Filter => "Filter",
         FxKind::Chorus | FxKind::Phaser | FxKind::FreqShifter => "Modulation",

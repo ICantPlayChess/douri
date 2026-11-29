@@ -8,6 +8,7 @@
 //! not finite is clamped, so a damaged project cannot make the output blow up.
 use crate::convolver::Convolver;
 use crate::dustbowl::DustState;
+use crate::hornet::HornetState;
 use crate::kestrel_eq::KestrelState;
 use crate::mosaic::MosaicState;
 use crate::native_fx::NativeFx;
@@ -48,6 +49,7 @@ pub enum FxKind {
     Decimator,
     /// Dustbowl Lo-Fi: worn tape and dusty vinyl (see [`crate::dustbowl`]).
     LoFi,
+<<<<<<< HEAD
     /// Lemon Limiter: FL Fruity Limiter recreation from Lemon Studio.
     LemonLimiter,
     /// Lemon Soft Clipper: FL Soft Clipper recreation from Lemon Studio.
@@ -100,6 +102,8 @@ pub enum FxKind {
     MarbbleTuner,
     /// Marbble ITU-R BS.1770 Loudness Meter (MIT, ported from JackMechem/marbble).
     MarbbleLoudness,
+    /// Hornet Compressor: Pro Wave's FET-style peak compressor (see [`crate::hornet`]).
+    FetComp,
 }
 
 /// One parameter of an effect.
@@ -468,6 +472,17 @@ const KESTREL_PARAMS: [ParamInfo; crate::kestrel_eq::idx::COUNT] = [
     p("High Gain", -16.0, 16.0, 0.0, "dB"),
     p("Output", -24.0, 24.0, 0.0, "dB"),
 ];
+/// Hornet Compressor's dials (see `hornet.rs`): Attack and Release run 1 to 7 (7 the fastest),
+/// Ratio is a selector (4:1, 8:1, 12:1, 20:1, All) and Stereo Link a switch.
+const HORNET_PARAMS: [ParamInfo; crate::hornet::idx::COUNT] = [
+    p("Input", -24.0, 24.0, 0.0, "dB"),
+    p("Output", -24.0, 24.0, 0.0, "dB"),
+    p("Attack", 1.0, 7.0, 4.0, ""),
+    p("Release", 1.0, 7.0, 4.0, ""),
+    p("Ratio", 0.0, 4.0, 0.0, ""),
+    p("Mix", 0.0, 100.0, 100.0, "%"),
+    p("Stereo Link", 0.0, 1.0, 1.0, ""),
+];
 const AMP_PARAMS: [ParamInfo; 9] = [
     p("Amp", 0.0, 4.0, 0.0, ""),
     p("Gain", 0.0, 40.0, 12.0, "dB"),
@@ -745,7 +760,7 @@ fn limiter_len(sr: f32) -> usize {
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 43] = [
+    pub const ALL: [FxKind; 44] = [
         FxKind::ChannelEq,
         FxKind::Compressor,
         FxKind::MultiComp,
@@ -763,6 +778,7 @@ impl FxKind {
         FxKind::KestrelEq,
         FxKind::Decimator,
         FxKind::LoFi,
+<<<<<<< HEAD
         FxKind::LemonLimiter,
         FxKind::LemonClip,
         FxKind::LemonDist,
@@ -789,6 +805,7 @@ impl FxKind {
         FxKind::MarbbleGain,
         FxKind::MarbbleTuner,
         FxKind::MarbbleLoudness,
+        FxKind::FetComp,
     ];
 
     /// If this is one of the 17 built-in effects ported from Marbble, returns its `"builtin:*"` id.
@@ -836,6 +853,7 @@ impl FxKind {
             FxKind::KestrelEq => "Kestrel EQ",
             FxKind::Decimator => "Mosaic Decimator",
             FxKind::LoFi => "Dustbowl Lo-Fi",
+<<<<<<< HEAD
             FxKind::LemonLimiter => "Lemon Limiter",
             FxKind::LemonClip => "Lemon Soft Clipper",
             FxKind::LemonDist => "Lemon Fast Dist",
@@ -862,6 +880,7 @@ impl FxKind {
             FxKind::MarbbleGain => "Marbble Gain",
             FxKind::MarbbleTuner => "Marbble Tuner",
             FxKind::MarbbleLoudness => "Marbble Loudness",
+            FxKind::FetComp => "Hornet Compressor",
         }
     }
 
@@ -911,6 +930,7 @@ impl FxKind {
                 FxKind::Decimator
             }
             "dustbowl lo-fi" | "dustbowl" | "lo-fi" | "lofi" | "lo fi" => FxKind::LoFi,
+<<<<<<< HEAD
             "lemon limiter" => FxKind::LemonLimiter,
             "lemon soft clipper" | "lemon clip" | "soft clipper" => FxKind::LemonClip,
             "lemon fast dist" | "lemon fast distortion" | "fast dist" | "fast distortion" => {
@@ -943,6 +963,7 @@ impl FxKind {
             "marbble gain" => FxKind::MarbbleGain,
             "marbble tuner" => FxKind::MarbbleTuner,
             "marbble loudness" | "marbble loudness meter" => FxKind::MarbbleLoudness,
+            "hornet compressor" | "hornet" | "fet compressor" | "vintage fet" => FxKind::FetComp,
             _ => return None,
         })
     }
@@ -968,6 +989,7 @@ impl FxKind {
             FxKind::KestrelEq => &KESTREL_PARAMS,
             FxKind::Decimator => &MOSAIC_PARAMS,
             FxKind::LoFi => &DUSTBOWL_PARAMS,
+<<<<<<< HEAD
             FxKind::LemonLimiter => &LEMON_LIMITER_PARAMS,
             FxKind::LemonClip => &LEMON_CLIP_PARAMS,
             FxKind::LemonDist => &LEMON_DIST_PARAMS,
@@ -977,6 +999,7 @@ impl FxKind {
             FxKind::FreqShifter => &FREQ_SHIFTER_PARAMS,
             FxKind::AutoPan => &AUTOPAN_PARAMS,
             FxKind::PitchCorrection => &PITCH_CORRECTION_PARAMS,
+            FxKind::FetComp => &HORNET_PARAMS,
             _ if self.marbble_id().is_some() => {
                 marbble_params_for(self.marbble_id().unwrap_or_default())
             }
@@ -2033,16 +2056,9 @@ enum State {
     KestrelEq(Box<KestrelState>),
     Mosaic(Box<MosaicState>),
     Dust(Box<DustState>),
-    LemonLimiter(Box<LemonLimiterState>),
-    LemonClip(LemonClipState),
-    LemonDist(Box<LemonDistState>),
-    LemonTransient(Box<LemonTransientState>),
-    LemonDelay(Box<LemonDelayState>),
-    LemonReverb(Box<LemonReverbState>),
-    FreqShifter(Box<crate::freq_shifter::FreqShifterNode>),
-    AutoPan(Box<crate::auto_pan::AutoPanNode>),
     PitchCorrection(Box<PitchCorrectionState>),
     Marbble(Box<MarbbleState>),
+    Hornet(Box<HornetState>),
 }
 
 fn marbble_params_for(id: &str) -> &'static [ParamInfo] {
@@ -2251,6 +2267,7 @@ impl Fx {
             FxKind::KestrelEq => State::KestrelEq(Box::new(KestrelState::new())),
             FxKind::Decimator => State::Mosaic(Box::new(MosaicState::new())),
             FxKind::LoFi => State::Dust(Box::new(DustState::new(sr))),
+<<<<<<< HEAD
             FxKind::LemonLimiter => State::LemonLimiter(Box::new(LemonLimiterState::new(sr))),
             FxKind::LemonClip => State::LemonClip(LemonClipState::new(&params)),
             FxKind::LemonDist => State::LemonDist(Box::new(LemonDistState::new(sr, &params))),
@@ -2266,6 +2283,7 @@ impl Fx {
             FxKind::PitchCorrection => {
                 State::PitchCorrection(Box::new(PitchCorrectionState::new(sr, &params)))
             }
+            FxKind::FetComp => State::Hornet(Box::new(HornetState::new(sr))),
             _ => {
                 if let Some(id) = kind.marbble_id() {
                     State::Marbble(Box::new(MarbbleState::new(id, sr, &params)))
@@ -2468,6 +2486,7 @@ impl Fx {
             State::KestrelEq(s) => s.retune(&pr, sr),
             State::Mosaic(s) => s.retune(&pr, sr),
             State::Dust(s) => s.retune(&pr, sr),
+            State::Hornet(s) => s.retune(&pr, sr),
             State::Amp(s) => {
                 let model = &AMP_VOICES[pr[0].round().clamp(0.0, 4.0) as usize];
                 // The Gain knob is spread over the four valves, so each one clips in turn.
@@ -2584,6 +2603,7 @@ impl Fx {
             State::Limiter(l) if !self.bypass => db(l.gain),
             State::LemonLimiter(l) if !self.bypass => l.reduction,
             State::Marbble(m) if !self.bypass => m.node.meters()[0].max(0.0),
+            State::Hornet(h) if !self.bypass => h.reduction_db(),
             _ => 0.0,
         }
     }
@@ -2809,6 +2829,7 @@ impl Fx {
             State::KestrelEq(s) => s.process(&pr, l, r),
             State::Mosaic(s) => s.process(l, r),
             State::Dust(s) => s.process(l, r),
+            State::Hornet(s) => s.process(l, r),
             State::Amp(s) => {
                 let input = [l, r];
                 let mut out = [0f32; 2];
@@ -2979,6 +3000,7 @@ impl Fx {
             State::KestrelEq(s) => s.reset(),
             State::Mosaic(s) => s.reset(),
             State::Dust(s) => s.reset(),
+            State::Hornet(s) => s.reset(),
             State::Amp(s) => {
                 s.input_hp.iter_mut().for_each(|b| *b = b.cleared());
                 s.pre_lp.iter_mut().for_each(|b| *b = b.cleared());
