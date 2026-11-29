@@ -107,6 +107,7 @@ mod region_commands;
 mod region_edit;
 mod region_solo;
 mod rex_import;
+mod ruler_marks;
 mod sampler_load;
 pub mod sampler_ui;
 mod score;
