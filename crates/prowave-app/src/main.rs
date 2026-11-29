@@ -160,8 +160,11 @@ mod undo_history;
 mod updater;
 mod user_loops;
 mod vamp;
+mod vortex_ui;
 mod widgets;
 mod window_chrome;
+mod window_place;
+mod windows_console;
 
 pub const APP_NAME: &str = "Dōri";
 
@@ -686,9 +689,51 @@ struct App {
     mcp_receiver: Option<std::sync::mpsc::Receiver<mcp_server::McpCommand>>,
     pub plugins: plugins::PluginHost,
     pub autosave: autosave::Autosave,
+    /// Window position for `window-pos.txt`, written at most every few seconds (see
+    /// `window_place`): restoring it on the next start keeps the window where it was left.
+    window_pos: Option<egui::Pos2>,
+    window_pos_saved: std::time::Instant,
 }
 
 impl App {
+    /// Writes the window's position to `window-pos.txt` when it moved to a place that would be
+    /// found again next time: a maximized window has no useful position of its own, and a
+    /// minimized one reports -32000,-32000 (see `window_place`).
+    fn save_window_position(&mut self, ctx: &egui::Context) {
+        // Writing a file every frame would be absurd; a few seconds is soon enough for a
+        // position that only needs to survive a restart.
+        if self.window_pos_saved.elapsed() < std::time::Duration::from_secs(3) {
+            return;
+        }
+        self.window_pos_saved = std::time::Instant::now();
+        let (rect, minimized, maximized) = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.inner_rect,
+                v.minimized.unwrap_or(false),
+                v.maximized.unwrap_or(false),
+            )
+        });
+        if minimized || maximized {
+            return;
+        }
+        let Some(rect) = rect else { return };
+        let pos = rect.min;
+        if pos.x <= window_place::MINIMIZED + 8.0 || pos.y <= window_place::MINIMIZED + 8.0 {
+            return;
+        }
+        if self.window_pos.is_some_and(|p| (p - pos).length() < 0.5) {
+            return;
+        }
+        self.window_pos = Some(pos);
+        if let Some(dir) = crate::recent_files::config_dir() {
+            let _ = std::fs::write(
+                dir.join("window-pos.txt"),
+                format!("{} {}", pos.x.round(), pos.y.round()),
+            );
+        }
+    }
+
     pub fn has_unsaved_changes(&self) -> bool {
         crate::file_commands::content(&self.project) != self.saved
     }
@@ -1727,6 +1772,7 @@ impl eframe::App for App {
         self.touchpad_guard.update(
             self.ui.typing.open && ctx.input(|i| i.focused) && self.ui.typing.keep_touchpad_active,
         );
+        self.save_window_position(&ctx);
 
         if let Some(probe) = self.bench.as_mut() {
             if probe.frame(&ctx) {
@@ -2877,6 +2923,12 @@ fn shot_mixer_scene(app: &mut App, kind: &str) {
     let mut comp = Insert::new(FxKind::Compressor);
     comp.params[0] = -34.0;
     comp.params[1] = 6.0;
+    if kind == "vortex" {
+        // The Vortex Pulse pedal, with a good deal of Sustain.
+        comp = Insert::new(FxKind::VortexPulse);
+        comp.params[prowave_engine::vortex_pulse::idx::SUSTAIN] = 7.0;
+        comp.params[prowave_engine::vortex_pulse::idx::LEVEL] = 7.0;
+    }
     if kind == "hornet" {
         // The Hornet Compressor's faceplate, with the Input up and a fast attack.
         comp = Insert::new(FxKind::FetComp);
@@ -2940,7 +2992,7 @@ fn shot_mixer_scene(app: &mut App, kind: &str) {
     app.ui.show_mixer = true;
     app.ui.bottom = Bottom::Mixer;
     match kind {
-        "fx" | "hornet" => app.ui.mixer.fx_window = Some((grand_t, 1)),
+        "fx" | "hornet" | "vortex" => app.ui.mixer.fx_window = Some((grand_t, 1)),
         "eq" => app.ui.mixer.fx_window = Some((piano_t, 1)),
         "multi" => app.ui.mixer.fx_window = Some((pad, 1)),
         "limiter" => app.ui.mixer.fx_window = Some((vocal, 1)),
@@ -3065,7 +3117,20 @@ fn detect_initial_monitor_size() -> egui::Vec2 {
     egui::vec2(1920.0, 1080.0)
 }
 
+/// The window position the last run left, if it wrote one (see `window_place`).
+fn saved_window_pos() -> Option<(f32, f32)> {
+    let dir = crate::recent_files::config_dir()?;
+    let text = std::fs::read_to_string(dir.join("window-pos.txt")).ok()?;
+    let mut parts = text.split_whitespace();
+    let x = parts.next()?.parse().ok()?;
+    let y = parts.next()?.parse().ok()?;
+    Some((x, y))
+}
+
 fn main() -> eframe::Result {
+    // A release build is a GUI program, so text printed from `cmd` or PowerShell would go
+    // nowhere (see the module). The window never opens for the flags that only print.
+    windows_console::attach_to_parent();
     // The Plugin Manager reads each plug-in library in a copy of this program, so a plug-in
     // that crashes or hangs does not take the app with it: print what is in it and go.
     {
@@ -3183,9 +3248,14 @@ fn main() -> eframe::Result {
         )
     };
 
-    let center_pos = egui::pos2(
-        ((mon.x - init_size.x) / 2.0).max(0.0),
-        ((mon.y - init_size.y) / 2.0).max(0.0),
+    // A restored position is kept only if the window would be visible there: Windows
+    // remembers a minimized window as -32000,-32000, which draws it off every monitor and
+    // looks like the program opened and quit (see `window_place`).
+    let center_pos = window_place::restored(
+        if measuring { None } else { saved_window_pos() },
+        init_size,
+        mon,
+        (0.0, 0.0),
     );
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -3198,6 +3268,9 @@ fn main() -> eframe::Result {
         .with_decorations(cfg!(target_os = "macos"))
         .with_transparent(true)
         .with_has_shadow(!start_in_dialog)
+        // The window is never created hidden: on Windows a start that shows nothing is
+        // indistinguishable from a start that failed.
+        .with_visible(true)
         .with_position(center_pos);
     // Title bar / taskbar icon. A broken icon must not stop the app from starting.
     // macOS takes the Dock icon from the app bundle (prowave.icns, on the macOS icon tile);
@@ -3340,6 +3413,8 @@ fn main() -> eframe::Result {
                 touchpad_guard: touchpad_guard::TouchpadGuard::new(),
                 plugins: plugins::PluginHost::default(),
                 autosave: autosave::Autosave::default(),
+                window_pos: None,
+                window_pos_saved: std::time::Instant::now(),
             };
             app.ui.lcd_mode = app.ui.app_settings.lcd_mode;
             app.ui.lcd_custom = app.ui.app_settings.lcd_custom;

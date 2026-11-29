@@ -71,6 +71,7 @@ mod synth;
 mod tempo_map;
 pub mod tri_osc;
 mod triple;
+pub mod vortex_pulse;
 #[cfg(windows)]
 mod wasapi;
 pub mod wave_draw;

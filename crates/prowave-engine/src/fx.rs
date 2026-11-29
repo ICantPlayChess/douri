@@ -14,6 +14,7 @@ use crate::mosaic::MosaicState;
 use crate::native_fx::NativeFx;
 use crate::plugin::{BlockEffect, PluginSlot, PLUGIN_BLOCK};
 use crate::pult_eq::PultState;
+use crate::vortex_pulse::VortexState;
 use std::f32::consts::{PI, TAU};
 
 /// Most parameters one effect has.
@@ -103,6 +104,8 @@ pub enum FxKind {
     MarbbleLoudness,
     /// Hornet Compressor: Pro Wave's FET-style peak compressor (see [`crate::hornet`]).
     FetComp,
+    /// Vortex Pulse: a compression sustainer pedal (see [`crate::vortex_pulse`]).
+    VortexPulse,
 }
 
 /// One parameter of an effect.
@@ -482,6 +485,15 @@ const HORNET_PARAMS: [ParamInfo; crate::hornet::idx::COUNT] = [
     p("Mix", 0.0, 100.0, 100.0, "%"),
     p("Stereo Link", 0.0, 1.0, 1.0, ""),
 ];
+/// Vortex Pulse's dials (see `vortex_pulse.rs`): four pots from 0 to 10, noon at 5, and the
+/// VCA switch (0 is the 1986 part, 1 the later one).
+const VORTEX_PARAMS: [ParamInfo; crate::vortex_pulse::idx::COUNT] = [
+    p("Level", 0.0, 10.0, 5.0, ""),
+    p("Tone", 0.0, 10.0, 5.0, ""),
+    p("Attack", 0.0, 10.0, 5.0, ""),
+    p("Sustain", 0.0, 10.0, 5.0, ""),
+    p("VCA", 0.0, 1.0, 0.0, ""),
+];
 const AMP_PARAMS: [ParamInfo; 9] = [
     p("Amp", 0.0, 4.0, 0.0, ""),
     p("Gain", 0.0, 40.0, 12.0, "dB"),
@@ -759,7 +771,7 @@ fn limiter_len(sr: f32) -> usize {
 }
 
 impl FxKind {
-    pub const ALL: [FxKind; 44] = [
+    pub const ALL: [FxKind; 45] = [
         FxKind::ChannelEq,
         FxKind::Compressor,
         FxKind::MultiComp,
@@ -804,6 +816,7 @@ impl FxKind {
         FxKind::MarbbleTuner,
         FxKind::MarbbleLoudness,
         FxKind::FetComp,
+        FxKind::VortexPulse,
     ];
 
     /// If this is one of the 17 built-in effects ported from Marbble, returns its `"builtin:*"` id.
@@ -878,6 +891,7 @@ impl FxKind {
             FxKind::MarbbleTuner => "Marbble Tuner",
             FxKind::MarbbleLoudness => "Marbble Loudness",
             FxKind::FetComp => "Hornet Compressor",
+            FxKind::VortexPulse => "Vortex Pulse",
         }
     }
 
@@ -960,6 +974,9 @@ impl FxKind {
             "marbble tuner" => FxKind::MarbbleTuner,
             "marbble loudness" | "marbble loudness meter" => FxKind::MarbbleLoudness,
             "hornet compressor" | "hornet" | "fet compressor" | "vintage fet" => FxKind::FetComp,
+            "vortex pulse" | "vortex" | "compression sustainer" | "sustainer" => {
+                FxKind::VortexPulse
+            }
             _ => return None,
         })
     }
@@ -995,6 +1012,7 @@ impl FxKind {
             FxKind::AutoPan => &AUTOPAN_PARAMS,
             FxKind::PitchCorrection => &PITCH_CORRECTION_PARAMS,
             FxKind::FetComp => &HORNET_PARAMS,
+            FxKind::VortexPulse => &VORTEX_PARAMS,
             _ if self.marbble_id().is_some() => {
                 marbble_params_for(self.marbble_id().unwrap_or_default())
             }
@@ -2062,6 +2080,7 @@ enum State {
     PitchCorrection(Box<PitchCorrectionState>),
     Marbble(Box<MarbbleState>),
     Hornet(Box<HornetState>),
+    Vortex(Box<VortexState>),
 }
 
 fn marbble_params_for(id: &str) -> &'static [ParamInfo] {
@@ -2286,6 +2305,7 @@ impl Fx {
                 State::PitchCorrection(Box::new(PitchCorrectionState::new(sr, &params)))
             }
             FxKind::FetComp => State::Hornet(Box::new(HornetState::new(sr))),
+            FxKind::VortexPulse => State::Vortex(Box::new(VortexState::new(sr))),
             _ => {
                 if let Some(id) = kind.marbble_id() {
                     State::Marbble(Box::new(MarbbleState::new(id, sr, &params)))
@@ -2489,6 +2509,7 @@ impl Fx {
             State::Mosaic(s) => s.retune(&pr, sr),
             State::Dust(s) => s.retune(&pr, sr),
             State::Hornet(s) => s.retune(&pr, sr),
+            State::Vortex(s) => s.retune(&pr, sr),
             State::Amp(s) => {
                 let model = &AMP_VOICES[pr[0].round().clamp(0.0, 4.0) as usize];
                 // The Gain knob is spread over the four valves, so each one clips in turn.
@@ -2606,6 +2627,7 @@ impl Fx {
             State::LemonLimiter(l) if !self.bypass => l.reduction,
             State::Marbble(m) if !self.bypass => m.node.meters()[0].max(0.0),
             State::Hornet(h) if !self.bypass => h.reduction_db(),
+            State::Vortex(v) if !self.bypass => v.reduction_db(),
             _ => 0.0,
         }
     }
@@ -2832,6 +2854,7 @@ impl Fx {
             State::Mosaic(s) => s.process(l, r),
             State::Dust(s) => s.process(l, r),
             State::Hornet(s) => s.process(l, r),
+            State::Vortex(s) => s.process(l, r),
             State::Amp(s) => {
                 let input = [l, r];
                 let mut out = [0f32; 2];
@@ -3003,6 +3026,7 @@ impl Fx {
             State::Mosaic(s) => s.reset(),
             State::Dust(s) => s.reset(),
             State::Hornet(s) => s.reset(),
+            State::Vortex(s) => s.reset(),
             State::Amp(s) => {
                 s.input_hp.iter_mut().for_each(|b| *b = b.cleared());
                 s.pre_lp.iter_mut().for_each(|b| *b = b.cleared());
