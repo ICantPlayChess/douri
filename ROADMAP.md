@@ -71,6 +71,7 @@ This document serves as the architectural source of truth for Dōri's shipped ca
 - [x] **Interactive Audio Device & Buffer Selector:** Live output/input device switching and buffer size selection in `Project Settings > Audio`.
 - [x] **Native PipeWire & JACK Backends:** Direct low-latency PipeWire and JACK detection with live quantum diagnostics.
 - [x] **Windows Startup Deadlock Fix (`#5`):** Avoid `InnerSize` + `Maximized` Win32 message-loop deadlock on chooser-to-DAW transition.
+- [x] **Lantern MIDI Monitor (`Window > Lantern`):** Lists ports and their track and clock routing, shows the tempo and steadiness of MIDI Clock in both directions, and logs MIDI messages by name. The log can be paused, and outputs support Send Test Note and All Notes Off. Sending arbitrary messages and saving the log are not supported.
 - [ ] **Audio & Pattern Split / Join:** Sample-accurate split, join, and trim tools for audio, Pattern, Drummer, and take-folder regions (matching MIDI region parity).
 - [ ] **Complete Control Bar & Menu Parity:** Wire remaining disabled menu entries (`Save as Template`, `Project Alternatives`, `Show Chord / Arrangement Track`, `Pre-Fader Metering`, `Low Latency Mode` toggle).
 - [ ] **Windows & Wayland Native Plugin Windows:** Port out-of-process crash isolation and embedded plugin editor windows to Windows (`HWND`) and native Wayland surfaces.
