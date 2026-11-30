@@ -1281,12 +1281,8 @@ impl Backend for ClapBackend {
             audio.input[0][..frames].copy_from_slice(&left[..frames]);
             audio.input[1][..frames].copy_from_slice(&right[..frames]);
         }
-=======
-        audio.input[0][..frames].copy_from_slice(&left[..frames]);
-        audio.input[1][..frames].copy_from_slice(&right[..frames]);
         // The song position goes to the plug-in as the block's transport (at its first frame).
         let transport = TransportEvent::from_position(pos);
->>>>>>> 507499b (Hosted plug-ins follow the song: tempo, position, bar, cycle, play state)
         let in_events = InputEvents {
             ctx: std::ptr::from_mut(audio).cast(),
             size: events_size,

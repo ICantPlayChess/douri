@@ -2610,7 +2610,6 @@ impl Drop for Vst3Backend {
     }
 }
 
-<<<<<<< HEAD
 #[cfg(all(test, target_os = "linux"))]
 mod runloop_tests {
     use super::*;

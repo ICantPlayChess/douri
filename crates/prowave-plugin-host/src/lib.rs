@@ -50,8 +50,6 @@ mod vst3;
 #[cfg(target_os = "windows")]
 mod windows;
 pub use song_position::SongPosition;
-#[cfg(target_os = "linux")]
-pub(crate) mod x11;
 
 /// The most parameter moves handed to a plug-in in one block; later ones wait for the next.
 const MAX_CHANGES: usize = 128;
