@@ -20,9 +20,13 @@
 //! thread. A parameter moved on the main thread travels to the audio thread through a lock-free
 //! queue and reaches the plug-in at the start of the next block.
 //!
+//! **The song's position** (tempo, beat, time signature, bar, cycle, playing) goes to the plug-in
+//! with every block ([`Processor::set_position`], see [`SongPosition`]): a CLAP plug-in gets a
+//! transport event, a VST3 plug-in its `ProcessContext`, an Audio Unit its host callbacks.
+//!
 //! Not done: instruments (a plug-in must take and give audio), side-chain inputs (they get
-//! silence), surround; a process of its own on Windows ([`load_sandboxed`] loads in-process
-//! there); the plug-ins' own windows on Windows and Linux.
+//! silence), surround; the song position for LV2 plug-ins; a process of its own on Windows
+//! ([`load_sandboxed`] loads in-process there); the plug-ins' own windows on Windows and Linux.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 use std::cell::UnsafeCell;
@@ -41,9 +45,11 @@ mod lv2;
 mod mac;
 #[cfg(unix)]
 mod sandbox;
+mod song_position;
 mod vst3;
 #[cfg(target_os = "windows")]
 mod windows;
+pub use song_position::SongPosition;
 
 /// The most parameter moves handed to a plug-in in one block; later ones wait for the next.
 const MAX_CHANGES: usize = 128;
@@ -212,8 +218,15 @@ pub(crate) trait Backend {
     fn main_load(&self, state: &[u8]) -> bool;
     /// Work the plug-in asked to do on the main thread.
     fn main_idle(&self) {}
-    /// One block in place, after applying `changes` (parameter index, position).
-    fn process(&self, left: &mut [f32], right: &mut [f32], changes: &[(u32, f32)]);
+    /// One block in place, after applying `changes` (parameter index, position), at song
+    /// position `pos` (already made sensible, see [`SongPosition::sanitized`]).
+    fn process(
+        &self,
+        left: &mut [f32],
+        right: &mut [f32],
+        changes: &[(u32, f32)],
+        pos: &SongPosition,
+    );
     /// One block in place, applying `changes` and feeding `midi` events.
     fn process_midi(
         &self,
@@ -221,8 +234,9 @@ pub(crate) trait Backend {
         right: &mut [f32],
         changes: &[(u32, f32)],
         _midi: &[MidiEvent],
+        pos: &SongPosition,
     ) {
-        self.process(left, right, changes);
+        self.process(left, right, changes, pos);
     }
     fn reset(&self);
     /// Whether the plug-in has a window of its own.
@@ -253,6 +267,8 @@ struct AudioSide {
     pending: usize,
     midi_events: [MidiEvent; MAX_MIDI_EVENTS],
     pending_midi: usize,
+    /// Where the song is at the next block's first frame.
+    position: SongPosition,
 }
 
 struct Shared {
@@ -305,6 +321,7 @@ impl LocalInstance {
                     velocity: 0,
                 }; MAX_MIDI_EVENTS],
                 pending_midi: 0,
+                position: SongPosition::default(),
             }),
             latency: AtomicUsize::new(latency),
         }))
@@ -471,7 +488,13 @@ impl LocalProcessor {
             &mut right[..frames],
             &audio.changes[..n],
             &audio.midi_events[..m],
+            &audio.position,
         );
+    }
+
+    /// Where the song is at the next block's first frame (see [`SongPosition`]).
+    pub fn set_position(&mut self, pos: &SongPosition) {
+        self.audio().position = pos.sanitized();
     }
 
     /// Automation, on the audio thread: parameter `index` goes to position `norm` at the next
@@ -687,6 +710,17 @@ impl Processor {
             ProcessorKind::Local(p) => p.process_events(left, right, events),
             #[cfg(unix)]
             ProcessorKind::Remote(p) => p.process_events(left, right, events),
+        }
+    }
+
+    /// Where the song is at the next block's first frame: its tempo, position, time signature,
+    /// bar, cycle and whether it plays. Tempo-synced plug-ins follow it. On the audio thread,
+    /// before [`Processor::process`]; no allocation, no lock.
+    pub fn set_position(&mut self, pos: &SongPosition) {
+        match &mut self.0 {
+            ProcessorKind::Local(p) => p.set_position(pos),
+            #[cfg(unix)]
+            ProcessorKind::Remote(p) => p.set_position(pos),
         }
     }
 

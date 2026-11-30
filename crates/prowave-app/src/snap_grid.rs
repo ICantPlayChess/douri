@@ -81,11 +81,14 @@ impl Grid {
     /// at `raw`, `snap` being the grid. Relative: it moves by whole grid steps from where it
     /// was; Absolute: its start goes to the grid.
     pub(crate) fn region_start(&self, raw: f64, grabbed: f64, snap: impl Fn(f64) -> f64) -> f64 {
+        if raw <= 0.0 {
+            return 0.0;
+        }
         if self.relative {
             let off = grabbed - snap(grabbed);
             (snap(raw - off) + off).max(0.0)
         } else {
-            snap(raw)
+            snap(raw).max(0.0)
         }
     }
 }
@@ -289,5 +292,15 @@ mod tests {
         s.tracks.grid.relative = false;
         let abs = drag_by(h, p, s, 48.0);
         assert_eq!(abs, abs.round(), "{abs}");
+    }
+
+    #[test]
+    fn leftward_drag_under_smart_snap_saturates_to_zero() {
+        let mut g = Grid::default();
+        g.relative = true;
+        // Grabbed at 0.3 beats; dragging left past 0.0 must clamp to 0.0, never negative.
+        assert_eq!(g.region_start(0.0, 0.3, |b| b.round()), 0.0);
+        g.relative = false;
+        assert_eq!(g.region_start(-1.0, 0.3, |b| b.round()), 0.0);
     }
 }

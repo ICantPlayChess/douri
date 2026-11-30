@@ -1828,9 +1828,13 @@ impl Project {
         }
         let (start, end) = (self.region_start_beats(r), self.region_end_beats(r));
         let audio = r.audio.is_some() || r.missing.is_some();
+        let base_offset_secs = r.audio.as_ref().map_or(r.params.offset_secs, |a| {
+            let sr = f64::from(a.file.sample_rate.max(1));
+            r.params.offset_secs.max(a.start_frame as f64 / sr)
+        });
         let map = self.tempo_map();
         let earliest = if audio {
-            map.beat_at((map.seconds_at(start) - r.params.offset_secs).max(0.0))
+            map.beat_at((map.seconds_at(start) - base_offset_secs).max(0.0))
         } else {
             0.0
         };
@@ -1862,7 +1866,17 @@ impl Project {
             })
             .collect();
         if audio {
-            out.params.offset_secs = (r.params.offset_secs + secs).max(0.0);
+            let new_offset = (base_offset_secs + secs).max(0.0);
+            out.params.offset_secs = new_offset;
+            if let Some(ref mut a) = out.audio {
+                let sr = f64::from(a.file.sample_rate.max(1));
+                let clamped_start = ((new_offset * sr).round() as u64).min(a.file.frames);
+                if let Some(len) = a.len_frames {
+                    let old_end = a.start_frame.saturating_add(len);
+                    a.len_frames = Some(old_end.saturating_sub(clamped_start));
+                }
+                a.start_frame = clamped_start;
+            }
         }
         self.tracks[ti].regions[ri] = out;
         self.song_rev += 1;
@@ -3819,6 +3833,35 @@ mod tests {
             prowave_engine::AudioFile::open(dir.join("tone.caf")).unwrap(),
             Default::default(),
         )
+    }
+
+    #[test]
+    fn left_edge_trim_advances_audio_start_frame_and_keeps_media_stationary() {
+        let mut p = audio_regions(&[(1.0, 2.0)]);
+        p.tempo = 120.0; // 2 beats/sec -> 4 beats = 2.0 sec
+        let total_frames = p.tracks[0].regions[0].audio.as_ref().unwrap().file.frames;
+        let sr = p.tracks[0].regions[0]
+            .audio
+            .as_ref()
+            .unwrap()
+            .file
+            .sample_rate;
+
+        // Trim left edge forward by 1 beat (0.5 sec at 120 BPM).
+        assert!(p.resize_region_start(0, 0, 1.0));
+        let r = &p.tracks[0].regions[0];
+        let a = r.audio.as_ref().unwrap();
+        assert!((r.params.offset_secs - 0.5).abs() < 1e-6);
+        let expected_start = ((0.5 * f64::from(sr)).round() as u64).min(total_frames);
+        assert_eq!(a.start_frame, expected_start);
+        assert_eq!(a.span().start, expected_start);
+
+        // Extending back to beat 0 restores start_frame and offset_secs to 0.
+        assert!(p.resize_region_start(0, 0, 0.0));
+        let r = &p.tracks[0].regions[0];
+        let a = r.audio.as_ref().unwrap();
+        assert!(r.params.offset_secs.abs() < 1e-9);
+        assert_eq!(a.start_frame, 0);
     }
 
     #[test]

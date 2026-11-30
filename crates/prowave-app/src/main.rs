@@ -58,6 +58,7 @@ mod import;
 mod inspector;
 mod ir_files;
 pub mod key_commands;
+mod lantern;
 mod library;
 pub mod liquid_glass;
 mod logging;
@@ -380,6 +381,8 @@ pub struct UiState {
     pub typing: musical_typing::MusicalTyping,
     /// Window > Plugin Manager is open.
     pub show_plugin_manager: bool,
+    /// Window > Lantern: the MIDI ports and what goes through them.
+    pub lantern: lantern::Lantern,
     /// The track whose Drum Machine window is open, the selected pad, the pad being held by the
     /// mouse, and why the last sample could not be used.
     pub show_drum_machine: Option<usize>,
@@ -430,7 +433,7 @@ pub struct UiState {
     /// Track index under the pointer when dragging a file from the browser.
     pub browser_drop_track: Option<usize>,
     /// Pending file drops from the Loop / Files browser with optional `(track, beat)`.
-    pub open_drops: Vec<(std::path::PathBuf, Option<(usize, f64)>)>,
+    pub open_drops: Vec<(std::path::PathBuf, Option<(Option<usize>, f64)>)>,
     /// Last rendered Sound Library / Loops panel rect for drop detection.
     pub library_panel_rect: Option<egui::Rect>,
     /// Active cross-panel region drag payload mirrored alongside egui DragAndDrop.
@@ -588,6 +591,7 @@ impl UiState {
             show_groups: false,
             typing: musical_typing::MusicalTyping::new(),
             show_plugin_manager: false,
+            lantern: lantern::Lantern::default(),
             show_drum_machine: None,
             drum_pad: 0,
             drum_held: None,
@@ -756,7 +760,7 @@ impl App {
             );
             return;
         }
-        let engine = match prowave_engine::Engine::start_on(prefs.device.as_deref(), prefs.buffer) {
+        let engine = match start_engine(&prefs) {
             Ok(engine) => engine,
             Err(e) => {
                 tracing::warn!("audio output change refused: {e}");
@@ -1666,9 +1670,19 @@ impl App {
             audio_rec::Outcome::Failed(message) => s.status = Some(message),
             audio_rec::Outcome::Nothing => {}
         }
-        if let (Some(feed), Some(sync)) = (s.audio_rec.take_feed(), self.sync.as_mut()) {
-            sync.engine
-                .send(prowave_engine::Command::SetInput(Some(feed)));
+        // On Slipstream the engine monitors the device's own input, so the recorder's feed (on
+        // another clock) is dropped instead of replacing it.
+        let recorder_feed = s.audio_rec.take_feed();
+        if let Some(sync) = self.sync.as_mut() {
+            let feed = match sync.engine.take_slipstream_feed() {
+                Some(feed) => Some(feed),
+                None if sync.engine.is_slipstream() => None,
+                None => recorder_feed,
+            };
+            if let Some(feed) = feed {
+                sync.engine
+                    .send(prowave_engine::Command::SetInput(Some(feed)));
+            }
         }
         if s.audio_rec.active() {
             ctx.request_repaint();
@@ -2311,6 +2325,7 @@ impl eframe::App for App {
         free_plugins::show(&ctx, s);
         track_drop_slice::show(&ctx, p, &mut s.track_drop_slice);
         user_loops::show_add_modal(&ctx, &mut s.add_loop_modal, &mut s.user_loops);
+        lantern::show(&ctx, p, &mut s.lantern, self.midi_out.as_ref());
         hosted_plugins::idle();
         automation::show(&ctx, p, s);
         undo_history::show(&ctx, p, s, &mut self.history);
@@ -2345,13 +2360,9 @@ impl eframe::App for App {
         for (path, target) in std::mem::take(&mut self.ui.open_drops) {
             if let Some((ti, beat)) = target {
                 if import::is_audio_path(&path) {
-                    if let Err(e) = import::import_audio_at(
-                        &mut self.project,
-                        &path,
-                        Some(ti),
-                        Some(beat),
-                        &ctx,
-                    ) {
+                    if let Err(e) =
+                        import::import_audio_at(&mut self.project, &path, ti, Some(beat), &ctx)
+                    {
                         self.ui.status =
                             Some(i18n::trf("cannot import {}: {}", &[&path.display(), &e]));
                     } else {
@@ -2750,12 +2761,27 @@ fn top_bar(ui: &mut egui::Ui, p: &mut Project, s: &mut UiState) {
     }
 }
 
+/// Starts the engine as the choice says: on Slipstream when asked for (macOS, default output),
+/// falling back to the usual way if that cannot start.
+fn start_engine(
+    prefs: &audio_prefs::AudioPrefs,
+) -> Result<prowave_engine::Engine, prowave_engine::EngineError> {
+    #[cfg(target_os = "macos")]
+    if prefs.slipstream && prefs.device.is_none() {
+        match prowave_engine::Engine::start_slipstream(prefs.buffer) {
+            Ok(engine) => return Ok(engine),
+            Err(e) => tracing::warn!("Slipstream could not start ({e}); using the usual output"),
+        }
+    }
+    prowave_engine::Engine::start_on(prefs.device.as_deref(), prefs.buffer)
+}
+
 /// Opens the output the saved choice asks for. A saved device that is gone, or will not start,
 /// gives the system's default output instead; the flag tells the caller that happened.
 fn open_output(
     prefs: &audio_prefs::AudioPrefs,
 ) -> Result<(prowave_engine::Engine, bool), prowave_engine::EngineError> {
-    match prowave_engine::Engine::start_on(prefs.device.as_deref(), prefs.buffer) {
+    match start_engine(prefs) {
         Ok(engine) => Ok((engine, false)),
         Err(e) if prefs.device.is_some() => {
             tracing::warn!("saved audio output failed ({e}); using the system default");
@@ -2993,6 +3019,10 @@ fn shot_mixer_scene(app: &mut App, kind: &str) {
     app.ui.bottom = Bottom::Mixer;
     match kind {
         "fx" | "hornet" | "vortex" => app.ui.mixer.fx_window = Some((grand_t, 1)),
+        "lantern" => {
+            app.ui.lantern.open = true;
+            lantern::demo();
+        }
         "eq" => app.ui.mixer.fx_window = Some((piano_t, 1)),
         "multi" => app.ui.mixer.fx_window = Some((pad, 1)),
         "limiter" => app.ui.mixer.fx_window = Some((vocal, 1)),

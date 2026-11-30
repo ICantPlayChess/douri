@@ -171,6 +171,12 @@ mod tests {
         import_audio_at(&mut p, &wav, Some(audio_idx), Some(8.0), &ctx).unwrap();
         assert_eq!(p.tracks[audio_idx].regions.len(), 1);
         assert!((p.tracks[audio_idx].regions[0].start_bar - 3.0).abs() < 1e-4);
+
+        // Dropping into empty arrangement space (None track) spawns a new Audio track at the beat.
+        let before = p.tracks.len();
+        import_audio_at(&mut p, &wav, None, Some(4.0), &ctx).unwrap();
+        assert_eq!(p.tracks.len(), before + 1);
+        assert!((p.tracks[before].regions[0].start_bar - 2.0).abs() < 1e-4);
     }
 
     #[test]

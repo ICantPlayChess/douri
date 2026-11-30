@@ -483,6 +483,8 @@ pub(crate) mod tests {
         "New Alternative from Here",
         "Unknown time",
         "Just now",
+        "Lantern",
+        "MTC",
     ];
 
     /// The Rust string literal starting at `s` (just after its opening quote), unescaped.

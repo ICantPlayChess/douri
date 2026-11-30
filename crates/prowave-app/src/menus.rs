@@ -495,6 +495,7 @@ const WINDOW: &[&str] = &[
     "Plugin Manager",
     "Get Free Plug-ins",
     "MultiMeter",
+    "Lantern",
     "Video",
     "-",
     "Bring All to Front",
@@ -878,7 +879,8 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
         | "Show Automation"
         | "Stem Splitter…"
         | "Eclipsa Audio…"
-        | "Spatial Panner…" => true,
+        | "Spatial Panner…"
+        | "Lantern" => true,
         "Delete Automation" => p
             .tracks
             .get(p.selected_track)
@@ -1388,6 +1390,11 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         "Plug-In Manager…" | "Plugin Manager" => s.show_plugin_manager = true,
         "Get Free Plug-ins" => s.free_plugins.toggle(),
         "MultiMeter" => s.show_multimeter = !s.show_multimeter,
+        // The ports are listed again whenever the window is opened.
+        "Lantern" => {
+            s.lantern.open = !s.lantern.open;
+            s.lantern.refresh_ports();
+        }
         "Select All" => s.tracks.select_all(p),
         "Join" => crate::region_edit::join_selected(p, &mut s.tracks),
         "Show Mixer" | "Mixer" => {
@@ -2398,6 +2405,7 @@ mod tests {
                         s.show_about,
                         s.stem_splitter.open,
                         s.diagnostics_window.open,
+                        s.lantern.open
                     )
                 ),
                 (

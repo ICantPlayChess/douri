@@ -63,6 +63,8 @@ pub mod rt_alloc;
 pub mod sample_file;
 pub mod sampler;
 mod sf2;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod slipstream;
 mod soundfont;
 pub mod spectral;
 pub mod stems;
@@ -147,7 +149,7 @@ pub use crate::output::{
     BUFFER_CHOICES,
 };
 pub use crate::pitch_tracker::{track_pitch, PitchTrack, PITCH_HOP};
-pub use crate::plugin::{BlockEffect, PluginInstrument, PLUGIN_BLOCK};
+pub use crate::plugin::{BlockEffect, HostPosition, PluginInstrument, PLUGIN_BLOCK};
 pub use crate::plugin_track::PluginTrack;
 pub use crate::prerender::{
     plugin_host_delay, prerender_delay, PROCESS_BUFFER_LARGE, PROCESS_BUFFER_MEDIUM,

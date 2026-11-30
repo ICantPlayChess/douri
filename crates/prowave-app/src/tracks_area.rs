@@ -332,6 +332,7 @@ pub struct TracksView {
     pub show_signatures: bool,
     pub show_chords: bool,
     pub show_live_loops: bool,
+    pub show_flex: bool,
     pub live_loops_split: f32,
     pub selected: Option<(usize, usize)>,
     pub extra: Vec<(usize, usize)>,
@@ -574,6 +575,7 @@ impl Default for TracksView {
             show_signatures: false,
             show_chords: false,
             show_live_loops: false,
+            show_flex: false,
             live_loops_split: 380.0,
             selected: None,
             extra: Vec::new(),
@@ -1271,20 +1273,36 @@ fn toolbar(ui: &Ui, p: &mut Project, s: &mut UiState, bar: Rect, lanes_w: f32) {
         }
     });
 
-    // View buttons: grid (Live Loops) / list (Tracks, active).
+    // View buttons: grid (Live Loops) / list (Tracks) / automation / flex / catch.
     let r = Rect::from_center_size(pos2(x + 13.0, cy), vec2(26.0, 20.0));
-    if icon_button(ui, &g, r, "grid", v.show_live_loops, draw_grid_icon).clicked() {
+    let resp = icon_button(ui, &g, r, "grid", v.show_live_loops, draw_grid_icon);
+    crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_live_loops");
+    if resp.on_hover_text(tr("Live Loops Grid")).clicked() {
         v.show_live_loops = !v.show_live_loops;
     }
     let r = Rect::from_center_size(pos2(x + 41.0, cy), vec2(26.0, 20.0));
-    let _ = icon_button(ui, &g, r, "list", true, draw_list_icon);
+    let resp = icon_button(ui, &g, r, "list", !v.show_live_loops, draw_list_icon);
+    crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_tracks_view");
+    if resp.on_hover_text(tr("Tracks View")).clicked() {
+        v.show_live_loops = false;
+    }
     x += 66.0;
     let r = Rect::from_center_size(pos2(x + 13.0, cy), vec2(26.0, 20.0));
-    let _ = icon_button(ui, &g, r, "automation", false, draw_curve_icon);
+    let resp = icon_button(ui, &g, r, "automation", s.auto.mode, draw_curve_icon);
+    crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_automation");
+    if resp.on_hover_text(tr("Show/Hide Automation")).clicked() {
+        s.auto.mode = !s.auto.mode;
+    }
     let r = Rect::from_center_size(pos2(x + 41.0, cy), vec2(26.0, 20.0));
-    let _ = icon_button(ui, &g, r, "flex", false, draw_flex_icon);
+    let resp = icon_button(ui, &g, r, "flex", v.show_flex, draw_flex_icon);
+    crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_flex");
+    if resp.on_hover_text(tr("Show/Hide Flex")).clicked() {
+        v.show_flex = !v.show_flex;
+    }
     let r = Rect::from_center_size(pos2(x + 69.0, cy), vec2(26.0, 20.0));
-    if icon_button(ui, &g, r, "catch", v.catch, draw_catch_icon).clicked() {
+    let resp = icon_button(ui, &g, r, "catch", v.catch, draw_catch_icon);
+    crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_catch");
+    if resp.on_hover_text(tr("Catch Playhead")).clicked() {
         v.catch = !v.catch;
         if v.catch {
             v.catch_jump = true;
@@ -4360,7 +4378,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
             .or(i.pointer.interact_pos())
     });
     s.tracks_timeline_rect = Some(lanes);
-    s.tracks_drop_beat = ptr_pos.map(|pt| beat_of(pt.x).max(0.0));
+    s.tracks_drop_beat = ptr_pos.map(|pt| snap_pos(beat_of(pt.x).max(0.0)));
     let os_hover = ui.input(|i| !i.raw.hovered_files.is_empty());
     let has_region_payload = !v.group_drag.is_empty() || s.dragged_region.is_some();
     let browser_drag = s.browser.dragging.is_some();
@@ -5852,5 +5870,65 @@ mod waveform_scale_tests {
         )
         .unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 3_000);
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+    use crate::ui_test::Harness;
+
+    #[test]
+    fn toolbar_view_buttons_have_quick_help_entries_and_toggle_state() {
+        for hid in [
+            "tracks_tb_live_loops",
+            "tracks_tb_tracks_view",
+            "tracks_tb_automation",
+            "tracks_tb_flex",
+            "tracks_tb_catch",
+        ] {
+            assert!(
+                crate::quick_help::lookup(hid).is_some(),
+                "missing quick help entry for {hid}"
+            );
+        }
+
+        let mut p = Project::empty();
+        let mut s = UiState::new();
+        let meters = crate::mixer::Meters::default();
+        let mut h = Harness::new(1200.0, 600.0);
+        for _ in 0..2 {
+            h.frame(vec![], |ui| show(ui, &mut p, &mut s, &meters));
+        }
+        fn btn_rect(h: &Harness, key: &str) -> Rect {
+            h.ctx
+                .read_response(id(("icon", key)))
+                .expect("toolbar icon button rendered")
+                .rect
+        }
+
+        assert!(!s.tracks.show_live_loops);
+        let r = btn_rect(&h, "grid");
+        h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
+        assert!(s.tracks.show_live_loops, "grid button opens Live Loops");
+
+        let r = btn_rect(&h, "list");
+        h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
+        assert!(!s.tracks.show_live_loops, "list button returns to Tracks");
+
+        assert!(!s.auto.mode);
+        let r = btn_rect(&h, "automation");
+        h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
+        assert!(s.auto.mode, "automation button toggles automation view");
+
+        assert!(!s.tracks.show_flex);
+        let r = btn_rect(&h, "flex");
+        h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
+        assert!(s.tracks.show_flex, "flex button toggles Flex view");
+
+        assert!(s.tracks.catch);
+        let r = btn_rect(&h, "catch");
+        h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
+        assert!(!s.tracks.catch, "catch button toggles Catch Playhead");
     }
 }

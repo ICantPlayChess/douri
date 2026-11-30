@@ -3,7 +3,7 @@
 //! Without a MIDI device nothing happens; the app looks again every few seconds.
 
 use crate::recorder::LiveNote;
-use midir::{MidiInput, MidiInputConnection};
+use midir::{MidiIO, MidiInput, MidiInputConnection};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -241,10 +241,12 @@ impl MidiIn {
         let tx = self.tx.clone();
         let live_tx = self.live_midi_tx.clone();
         let armed = self.armed_track.clone();
+        let seen_as = name.clone();
         match input.connect(
             port,
             "prowave-in",
             move |_stamp, msg, _| {
+                crate::lantern::record(crate::lantern::Dir::In, &seen_as, msg);
                 // Direct zero-latency lock-free bypass into real-time audio callback ring buffer
                 if let Some(mut ev) = parse_live_midi(msg) {
                     if let prowave_engine::LiveMidiEvent::AllNotesOff { ref mut track } = ev {
@@ -347,6 +349,67 @@ mod tests {
         assert_eq!(parse(&[0x90, 60]), None, "cut short");
         assert_eq!(parse(&[0x90, 200, 100]), None, "pitch out of range");
         assert_eq!(parse(&[]), None);
+    }
+
+    /// A real virtual MIDI port sends a note and a clock tick: the input receives them and
+    /// Lantern lists the note, in words, as coming in on that port.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_comes_in_on_a_port_is_listed_in_lantern() {
+        use midir::os::unix::VirtualOutput;
+        let name = "Lantern test keyboard";
+        let Ok(output) = midir::MidiOutput::new("Pro Wave test") else {
+            println!("no MIDI system: skipped");
+            return;
+        };
+        let Ok(mut source) = output.create_virtual(name) else {
+            println!("no virtual MIDI port: skipped");
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let Some(listed) = input_ports_named(name) else {
+            println!("the virtual port is not listed: skipped");
+            return;
+        };
+        let mut midi = MidiIn::new();
+        midi.prefer(Some(&listed));
+        let mut heard = Vec::new();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while midi.active_port() != Some(listed.as_str()) && std::time::Instant::now() < until {
+            midi.poll(&mut heard);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if midi.active_port() != Some(listed.as_str()) {
+            println!("the input did not connect: skipped");
+            return;
+        }
+        assert!(source.send(&[0x93, 64, 90]).is_ok());
+        assert!(source.send(&[0xf8]).is_ok());
+        let seen = loop {
+            midi.poll(&mut heard);
+            let seen: Vec<_> = crate::lantern::recent()
+                .into_iter()
+                .filter(|e| e.port == listed)
+                .collect();
+            if !seen.is_empty() || std::time::Instant::now() > until {
+                break seen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(seen.len(), 1, "the clock tick is not a row: {seen:?}");
+        assert_eq!(seen[0].dir, crate::lantern::Dir::In);
+        assert_eq!(
+            crate::lantern::describe(&seen[0].bytes, seen[0].len),
+            "Note On E3 velocity 90, channel 4"
+        );
+    }
+
+    /// The input port whose name contains `part`, as the system lists it.
+    #[cfg(target_os = "linux")]
+    fn input_ports_named(part: &str) -> Option<String> {
+        crate::lantern::input_ports()
+            .into_iter()
+            .find(|n| n.contains(part))
     }
 
     #[test]
