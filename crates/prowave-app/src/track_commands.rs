@@ -431,6 +431,7 @@ pub(crate) mod tests {
             len_bars: 1.0,
             notes: vec![Note {
                 lyric: crate::lyrics::Lyric::NONE,
+                phoneme: crate::lyrics::Lyric::NONE,
                 mute: false,
                 start: 0.0,
                 len: 1.0,
@@ -442,6 +443,7 @@ pub(crate) mod tests {
             audio: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 

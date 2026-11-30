@@ -8,6 +8,8 @@ static ALLOC_GUARD: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisab
 
 mod aaf;
 mod apple_loops;
+mod aria_track;
+mod aria_voice;
 pub mod arrange_nav;
 mod arrange_select;
 pub mod arrange_zoom;
@@ -99,6 +101,7 @@ mod plugin_manager;
 mod plugin_picker;
 mod plugin_ratings;
 mod plugins;
+mod plumbline_ui;
 mod project_io;
 mod project_settings;
 mod quick_help;
@@ -307,6 +310,7 @@ pub struct UiState {
     pub score_heard: Option<(u8, f64)>,
     /// Flex Time and Flex Pitch work running in the background.
     pub flex: flex_edit::FlexState,
+    pub aria: aria_track::AriaState,
     /// The audio Groove Track's hits being read.
     pub groove: groove::GrooveState,
     /// File > Import > MIDI File… or Export > Selection as MIDI File…, run after the menus.
@@ -558,6 +562,7 @@ impl UiState {
             score_heard: None,
             flex: flex_edit::FlexState::default(),
             pitch_ed: pitch_editor::PitchView::default(),
+            aria: aria_track::AriaState::default(),
             groove: groove::GrooveState::default(),
             midi_cmd: None,
             export_xml_cmd: false,
@@ -1283,6 +1288,7 @@ impl App {
             controls: Vec::new(),
             folder: None,
             generated: None,
+            aria: None,
             audio: Some(audio),
             missing: None,
             params: crate::model::RegionParams::default(),
@@ -1392,10 +1398,12 @@ mod file_name_tests {
                     vel: 100,
                     mute: false,
                     lyric: crate::lyrics::Lyric::default(),
+                    phoneme: crate::lyrics::Lyric::NONE,
                 }],
                 controls: Vec::new(),
                 folder: None,
                 generated: None,
+                aria: None,
                 audio: None,
                 missing: None,
                 params: RegionParams::default(),
@@ -1838,6 +1846,7 @@ impl eframe::App for App {
         tracks_area::poll_normalize(&ctx, &mut self.project, &mut self.ui);
         smart_tempo::poll(&ctx, &mut self.project, &mut self.ui);
         flex_edit::poll(&ctx, &mut self.project, &mut self.ui);
+        aria_track::poll(&ctx, &mut self.project, &mut self.ui);
         groove::poll(&ctx, &mut self.project, &mut self.ui);
         if !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -1867,6 +1876,9 @@ impl eframe::App for App {
         let over_headers = drop_pos
             .is_some_and(|pos| self.ui.tracks_headers_rect.is_some_and(|r| r.contains(pos)));
         for path in dropped {
+            if aria_track::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
+                continue;
+            }
             let is_proj = is_project_path(path.as_os_str());
             if is_proj {
                 self.open(&path, &ctx);
@@ -1933,6 +1945,7 @@ impl eframe::App for App {
                     tracks: sync.track_meters(self.project.tracks.len()),
                     reduction: sync.gain_reduction(self.project.tracks.len()),
                     fx_input: sync.fx_inputs(self.project.tracks.len()),
+                    pitch: sync.pitches(self.project.tracks.len()),
                     master_reduction: sync.master_fx_meters().0,
                     master_fx_input: sync.master_fx_meters().1,
                     master: sync.master_peaks(),
@@ -2330,6 +2343,7 @@ impl eframe::App for App {
         user_loops::show_add_modal(&ctx, &mut s.add_loop_modal, &mut s.user_loops);
         lantern::show(&ctx, p, &mut s.lantern, self.midi_out.as_ref());
         capstone_ui::frame(&mut s.capstone, p, &ctx);
+        aria_track::show(&ctx, p, s);
         hosted_plugins::idle();
         automation::show(&ctx, p, s);
         undo_history::show(&ctx, p, s, &mut self.history);
@@ -2901,7 +2915,7 @@ fn shot_flex_scene(app: &mut App, ctx: &egui::Context, kind: &str) {
 /// `mixeq` the Channel EQ's, `mixspace` the Space Designer's and `mixauto` the Automation editor;
 /// `mixplugin` puts a hosted plug-in on a strip and opens its window, `mixplugins` opens the
 /// Plugin Manager.
-fn shot_mixer_scene(app: &mut App, kind: &str) {
+fn shot_mixer_scene(app: &mut App, ctx: &egui::Context, kind: &str) {
     use model::{AutoMode, AutoTarget, Insert, SendSlot, TrackKind};
     use prowave_engine::FxKind;
     let p = &mut app.project;
@@ -2958,6 +2972,13 @@ fn shot_mixer_scene(app: &mut App, kind: &str) {
         comp = Insert::new(FxKind::VortexPulse);
         comp.params[prowave_engine::vortex_pulse::idx::SUSTAIN] = 7.0;
         comp.params[prowave_engine::vortex_pulse::idx::LEVEL] = 7.0;
+    }
+    if kind == "plumbline" {
+        // Plumbline in A minor, retuning in 35 ms.
+        comp = Insert::new(FxKind::Plumbline);
+        comp.params[0] = 10.0;
+        comp.params[1] = 2.0;
+        comp.params[3] = 35.0;
     }
     if kind == "hornet" {
         // The Hornet Compressor's faceplate, with the Input up and a fast attack.
@@ -3022,7 +3043,14 @@ fn shot_mixer_scene(app: &mut App, kind: &str) {
     app.ui.show_mixer = true;
     app.ui.bottom = Bottom::Mixer;
     match kind {
-        "fx" | "hornet" | "vortex" => app.ui.mixer.fx_window = Some((grand_t, 1)),
+        "fx" | "hornet" | "vortex" | "plumbline" => {
+            app.ui.mixer.fx_window = Some((grand_t, 1));
+            if kind == "plumbline" {
+                #[allow(deprecated)]
+                let id = egui::Id::new(("plumbline_window", grand_t, 1usize));
+                plumbline_ui::seed_history(ctx, id);
+            }
+        }
         "lantern" => {
             app.ui.lantern.open = true;
             lantern::demo();
@@ -3660,7 +3688,7 @@ fn main() -> eframe::Result {
                     shot_flex_scene(&mut app, &cc.egui_ctx, kind);
                 }
                 if let Some(kind) = scene.strip_prefix("mix") {
-                    shot_mixer_scene(&mut app, kind);
+                    shot_mixer_scene(&mut app, &cc.egui_ctx, kind);
                 }
                 if scene.starts_with("session-") {
                     let pr = &mut app.project;

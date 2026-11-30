@@ -12,6 +12,8 @@ pub enum TrackKind {
     Instrument,
     Audio,
     Drummer,
+    /// Aria: vocal regions play background renders of their notes and voicebank.
+    Aria,
     Bus,
     Output,
     /// Auxiliary channel strip: gets its sound from a bus, so it has no regions.
@@ -31,7 +33,7 @@ impl TrackKind {
     pub fn has_regions(self) -> bool {
         matches!(
             self,
-            Self::Instrument | Self::Audio | Self::Drummer | Self::ExternalMidi
+            Self::Instrument | Self::Audio | Self::Drummer | Self::ExternalMidi | Self::Aria
         )
     }
 }
@@ -46,6 +48,8 @@ pub struct Note {
     pub mute: bool,
     /// The word or syllable sung on this note, its lyric (see `lyrics.rs`).
     pub lyric: crate::lyrics::Lyric,
+    /// Explicit UTAU alias, carried with the note through edits.
+    pub phoneme: crate::lyrics::Lyric,
 }
 
 /// One pass of a cycle recording.
@@ -115,6 +119,8 @@ pub struct Region {
     pub params: RegionParams,
     /// A Pattern or Drummer region: the settings its `notes` are made from.
     pub generated: Option<Generated>,
+    /// A region of an Aria track: the words and the voice that sing its notes.
+    pub aria: Option<crate::aria_voice::AriaPart>,
 }
 
 impl Region {
@@ -131,12 +137,13 @@ impl Region {
             missing: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 
-    /// An audio region: one that plays a file, or one whose file is missing.
+    /// Recorded or imported audio. Aria's audio is a cache; its notes stay editable.
     pub fn is_audio(&self) -> bool {
-        self.audio.is_some() || self.missing.is_some()
+        self.aria.is_none() && (self.audio.is_some() || self.missing.is_some())
     }
 }
 
@@ -1072,6 +1079,7 @@ impl Track {
             TrackKind::Folder => (Color32::from_rgb(0x88, 0x8c, 0x98), None),
             TrackKind::Vca => (Color32::from_rgb(0x9a, 0x6c, 0xd0), None),
             TrackKind::ExternalMidi => (Color32::from_rgb(0xd0, 0x84, 0x3c), None),
+            TrackKind::Aria => (crate::theme::TRACK_ROSE, None),
             TrackKind::Bus | TrackKind::Output => (Color32::from_rgb(0x7a, 0x4f, 0xc0), None),
         };
         Self {
@@ -1111,7 +1119,7 @@ impl Track {
             hosted_instrument: 0,
             midi_in_port: None,
             midi_in_channel: None,
-            icon: None,
+            icon: (kind == TrackKind::Aria).then_some(crate::track_icons::IconKind::Mic),
             midi_channel: 1,
             midi_program: None,
             midi_bank: None,
@@ -1491,6 +1499,7 @@ impl Project {
                 controls: Vec::new(),
                 folder: None,
                 generated: None,
+                aria: None,
                 audio: None,
                 missing: None,
                 params: RegionParams::default(),
@@ -1954,7 +1963,14 @@ impl Project {
                 ..*c
             })
             .collect();
-        if let Some(a) = &r.audio {
+        if r.aria.is_some() {
+            for region in [&mut left, &mut right] {
+                region.audio = None;
+                if let Some(part) = &mut region.aria {
+                    part.rendered = None;
+                }
+            }
+        } else if let Some(a) = &r.audio {
             let (part_start, total_frames) = a.part();
             let sample_rate = a.file.sample_rate.max(1) as f64;
             let before_frames = (secs * sample_rate).round().min(total_frames as f64) as u64;
@@ -2424,6 +2440,7 @@ impl Project {
             TrackKind::Folder => format!("Folder {n}"),
             TrackKind::Vca => format!("VCA {n}"),
             TrackKind::ExternalMidi => format!("External MIDI {n}"),
+            TrackKind::Aria => format!("Aria {n}"),
             TrackKind::Bus => format!("Bus {n}"),
             TrackKind::Output => format!("Output {n}"),
         };
@@ -2599,6 +2616,7 @@ impl Project {
             missing: None,
             params: RegionParams::default(),
             generated: Some(Generated::new(source)),
+            aria: None,
         });
         let ri = track.regions.len() - 1;
         self.regenerate(ti, ri);
@@ -2668,6 +2686,7 @@ impl Project {
             missing: None,
             params: RegionParams::default(),
             generated: Some(Generated::new(Generator::Session(params))),
+            aria: None,
         });
         let ri = track.regions.len() - 1;
         self.regenerate(ti, ri);
@@ -2692,6 +2711,7 @@ impl Project {
             missing: None,
             params: self.midi_defaults,
             generated: None,
+            aria: None,
         });
         self.song_rev += 1;
         Some(track.regions.len() - 1)
@@ -2718,6 +2738,7 @@ impl Project {
             missing: None,
             params: self.midi_defaults,
             generated: None,
+            aria: None,
         });
         let ri = track.regions.len() - 1;
         self.song_rev += 1;
@@ -3817,6 +3838,7 @@ mod tests {
                 controls: Vec::new(),
                 folder: None,
                 generated: None,
+                aria: None,
                 audio: Some(test_audio()),
                 missing: None,
                 params: RegionParams::default(),

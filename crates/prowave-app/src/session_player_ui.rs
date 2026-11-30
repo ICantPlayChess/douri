@@ -968,6 +968,7 @@ fn draw_bar_ruler_and_strip(
                             vel: 100,
                             mute: false,
                             lyric: Default::default(),
+                            phoneme: crate::lyrics::Lyric::NONE,
                         });
                     }
                 }

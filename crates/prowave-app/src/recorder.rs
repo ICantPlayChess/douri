@@ -92,8 +92,12 @@ const MAX_PLAYED: usize = 20_000;
 /// The track to record on: an armed one (R button), else the selected one if it is an
 /// instrument, else the first instrument.
 fn record_track(p: &Project) -> Option<usize> {
-    let is_midi =
-        |t: &crate::model::Track| matches!(t.kind, TrackKind::Instrument | TrackKind::ExternalMidi);
+    let is_midi = |t: &crate::model::Track| {
+        matches!(
+            t.kind,
+            TrackKind::Instrument | TrackKind::ExternalMidi | TrackKind::Aria
+        )
+    };
     p.tracks
         .iter()
         .position(|t| t.rec && is_midi(t))
@@ -226,6 +230,7 @@ pub fn capture(rec: &mut Recorder, p: &mut Project) -> Option<(usize, usize)> {
         controls,
         folder: None,
         generated: None,
+        aria: None,
         audio: None,
         missing: None,
         params: p.midi_defaults,
@@ -277,6 +282,7 @@ fn start(rec: &mut Recorder, p: &mut Project, pedal: u8) -> Outcome {
         }],
         folder: None,
         generated: None,
+        aria: None,
         audio: None,
         missing: None,
         params: p.midi_defaults,
@@ -765,6 +771,7 @@ mod tests {
             controls: Vec::new(),
             folder: None,
             generated: None,
+            aria: None,
             audio: None,
             missing: None,
             params: p.midi_defaults,

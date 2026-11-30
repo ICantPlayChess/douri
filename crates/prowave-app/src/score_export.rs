@@ -296,6 +296,7 @@ mod tests {
             vel: 100,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 
@@ -313,6 +314,7 @@ mod tests {
             controls: Vec::new(),
             folder: None,
             generated: None,
+            aria: None,
             audio: None,
             missing: None,
             params: RegionParams::default(),

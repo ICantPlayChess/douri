@@ -574,6 +574,9 @@ pub(crate) mod tests {
         for t in crate::mixer::FILTERS {
             add(t);
         }
+        for t in crate::plumbline_ui::text_keys() {
+            add(t);
+        }
         for t in crate::template::Template::ALL {
             add(t.name());
             add(t.about());

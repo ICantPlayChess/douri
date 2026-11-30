@@ -93,6 +93,7 @@ impl AafSession {
                     missing: None,
                     params: RegionParams::default(),
                     generated: None,
+                    aria: None,
                 };
                 project.tracks[track_idx].regions.push(region);
             }

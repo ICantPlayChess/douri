@@ -45,6 +45,8 @@ pub enum TrackKindDoc {
     Vca,
     /// External MIDI: plays its notes on a MIDI port and channel instead of in the app.
     ExternalMidi,
+    /// Aria: a vocal line rendered from a voicebank.
+    Aria,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -146,6 +148,8 @@ pub struct RegionDoc {
     pub drummer: Option<DrummerDoc>,
     /// Flex Time and Flex Pitch edits of an audio region (`audio` is then the recording).
     pub flex: Option<FlexDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aria: Option<AriaDoc>,
     #[serde(default)]
     pub q_velocity: f32,
     #[serde(default)]
@@ -192,6 +196,7 @@ impl Default for RegionDoc {
             pattern: None,
             drummer: None,
             flex: None,
+            aria: None,
             q_velocity: 0.0,
             q_length: 0.0,
             q_flam: 0,
@@ -200,6 +205,17 @@ impl Default for RegionDoc {
             session_player: None,
         }
     }
+}
+
+/// The voicebank and note text used to rebuild an Aria region's audio on load.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct AriaDoc {
+    /// Phrase text from older projects, used where a note has no explicit lyric.
+    pub lyrics: String,
+    pub voicebank: Option<std::path::PathBuf>,
+    /// Explicit aliases in the corresponding region's saved note order.
+    pub phonemes: Vec<String>,
 }
 
 /// The Flex edit of an audio region.

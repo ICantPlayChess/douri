@@ -153,6 +153,7 @@ mod tests {
             vel: 90,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 
@@ -219,6 +220,7 @@ mod tests {
             vel: 100,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }];
         assert_eq!(hit_note(&notes, 1.5, 60, 0.2), Some((0, false)));
         assert_eq!(hit_note(&notes, 2.9, 60, 0.2), Some((0, true)));

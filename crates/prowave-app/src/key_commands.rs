@@ -970,6 +970,7 @@ mod tests {
             len_bars,
             notes: vec![Note {
                 lyric: crate::lyrics::Lyric::NONE,
+                phoneme: crate::lyrics::Lyric::NONE,
                 mute: false,
                 start: 0.0,
                 len: 1.0,
@@ -981,6 +982,7 @@ mod tests {
             audio: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 

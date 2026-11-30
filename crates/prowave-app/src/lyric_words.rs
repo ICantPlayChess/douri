@@ -305,6 +305,7 @@ mod tests {
             vel: 100,
             mute: false,
             lyric: Lyric::new(lyric),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 

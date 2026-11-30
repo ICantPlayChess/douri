@@ -406,6 +406,9 @@ pub(crate) fn region_notes(
     len_beats: f64,
     track: u16,
 ) -> Vec<NoteEvent> {
+    if t.kind == TrackKind::Aria {
+        return Vec::new();
+    }
     let (rp, tp) = (r.params, t.params);
     let delay_beats = (tp.delay_ms as f64 / 1000.0) * 2.0 + (rp.delay_ticks as f64 / 480.0);
 
@@ -1838,6 +1841,12 @@ impl EngineSync {
         (0..n).map(|i| state.fx_input(i)).collect()
     }
 
+    /// What each of the first `n` tracks' pitch correctors last heard, made and aimed at.
+    pub fn pitches(&mut self, n: usize) -> Vec<[f32; 3]> {
+        let state = self.engine.state();
+        (0..n).map(|i| state.pitch(i)).collect()
+    }
+
     /// Gain reduction in dB and Space Designer input level (linear) of the master bus's effects.
     pub fn master_fx_meters(&mut self) -> (f32, f32) {
         let state = self.engine.state();
@@ -1904,6 +1913,7 @@ mod tests {
                 controls: Vec::new(),
                 folder: None,
                 generated: None,
+                aria: None,
                 audio: None,
                 missing: None,
                 params: RegionParams::default(),
@@ -1948,6 +1958,7 @@ mod tests {
             vel,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 
@@ -2242,6 +2253,7 @@ mod tests {
                 missing: None,
                 params: RegionParams::default(),
                 generated: None,
+                aria: None,
             });
         }
         let c = song_controls(&p);

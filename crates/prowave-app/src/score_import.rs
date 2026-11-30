@@ -331,6 +331,7 @@ fn commit(
                 pitch: n.pitch.min(127),
                 vel: n.vel.clamp(1, 127),
                 lyric: crate::lyrics::Lyric::NONE,
+                phoneme: crate::lyrics::Lyric::NONE,
                 mute: false,
             })
             .collect();
@@ -347,6 +348,7 @@ fn commit(
             params: RegionParams::default(),
             missing: None,
             generated: None,
+            aria: None,
         });
         made += 1;
     }

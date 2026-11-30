@@ -174,6 +174,8 @@ pub struct Meters {
     pub reduction: Vec<f32>,
     /// Level going into each track's Space Designer (linear).
     pub fx_input: Vec<f32>,
+    /// What each track's pitch corrector last heard, made and aimed at (MIDI notes; NaN: none).
+    pub pitch: Vec<[f32; 3]>,
     /// Gain reduction in dB and Space Designer input level of the Stereo Out strip's effects.
     pub master_reduction: f32,
     pub master_fx_input: f32,
@@ -3177,7 +3179,7 @@ fn draw_sends_on_faders(ui: &Ui, g: &egui::Painter, x: f32, cy: f32, bus: &mut O
 fn strip_visible(kind: TrackKind, filters: &[bool; 8]) -> bool {
     match kind {
         TrackKind::Audio => filters[0],
-        TrackKind::Instrument | TrackKind::Drummer => filters[1],
+        TrackKind::Instrument | TrackKind::Drummer | TrackKind::Aria => filters[1],
         TrackKind::Aux => filters[2],
         TrackKind::Bus => filters[3],
         TrackKind::Output => filters[5],
@@ -3575,6 +3577,7 @@ mod tests {
         let meters = Meters {
             tracks: vec![(0.5, 0.4), (0.0, 0.0)],
             reduction: vec![6.0, 0.0],
+            pitch: Vec::new(),
             fx_input: vec![],
             master_reduction: 0.0,
             master_fx_input: 0.0,

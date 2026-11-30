@@ -929,6 +929,7 @@ fn apply_stem_split_output(
             controls: Vec::new(),
             folder: None,
             generated: None,
+            aria: None,
             audio: Some(region_audio),
             missing: None,
             params: RegionParams::default(),
@@ -1113,6 +1114,7 @@ pub fn extract_kit_and_groove_to_project(
             vel: ev.velocity,
             mute: false,
             lyric: Default::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         });
     }
     midi_track.regions.push(midi_region);
@@ -1206,6 +1208,7 @@ mod tests {
             controls: Vec::new(),
             folder: None,
             generated: None,
+            aria: None,
             audio: Some(AudioRegion::whole(file, peaks)),
             missing: None,
             params: RegionParams::default(),

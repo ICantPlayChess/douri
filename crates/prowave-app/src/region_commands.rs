@@ -833,6 +833,7 @@ mod tests {
     fn note(start: f32, len: f32) -> Note {
         Note {
             lyric: crate::lyrics::Lyric::NONE,
+            phoneme: crate::lyrics::Lyric::NONE,
             mute: false,
             start,
             len,
@@ -853,6 +854,7 @@ mod tests {
             audio: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 

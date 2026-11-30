@@ -247,6 +247,7 @@ pub fn instantiate_user_loop_at_beat(
             vel: n.velocity,
             mute: false,
             lyric: Default::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         })
         .collect();
     let mut t = crate::model::Track::new(entry.name.clone(), crate::model::TrackKind::Instrument);

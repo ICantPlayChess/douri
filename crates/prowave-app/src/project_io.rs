@@ -36,6 +36,7 @@ fn kind_to_doc(k: TrackKind) -> TrackKindDoc {
         TrackKind::Folder => TrackKindDoc::Folder,
         TrackKind::Vca => TrackKindDoc::Vca,
         TrackKind::ExternalMidi => TrackKindDoc::ExternalMidi,
+        TrackKind::Aria => TrackKindDoc::Aria,
     }
 }
 
@@ -50,6 +51,7 @@ fn kind_from_doc(k: TrackKindDoc) -> TrackKind {
         TrackKindDoc::Folder => TrackKind::Folder,
         TrackKindDoc::Vca => TrackKind::Vca,
         TrackKindDoc::ExternalMidi => TrackKind::ExternalMidi,
+        TrackKindDoc::Aria => TrackKind::Aria,
     }
 }
 
@@ -645,7 +647,9 @@ pub fn to_doc(p: &Project) -> (ProjectDoc, Vec<MediaFile>) {
                     }),
                     // A Flex edit is saved as the recording plus the edit, never the sound
                     // made from it.
-                    audio: r.audio.as_ref().map(|a| {
+                    // An Aria region's sound is made from its notes and words, so only those
+                    // are saved.
+                    audio: r.audio.as_ref().filter(|_| r.aria.is_none()).map(|a| {
                         let file = a.flex.as_ref().map_or(&a.file, |f| &f.original);
                         by_source
                             .entry(file.path.clone())
@@ -676,6 +680,7 @@ pub fn to_doc(p: &Project) -> (ProjectDoc, Vec<MediaFile>) {
                             keep_formants: f.keep_formants,
                         }
                     }),
+                    aria: r.aria.as_ref().map(|a| aria_to_doc(a, &r.notes)),
                     audio_start: r.audio.as_ref().map_or(0, |a| a.start_frame),
                     audio_frames: r.audio.as_ref().and_then(|a| a.len_frames),
                     mute: r.params.mute,
@@ -822,6 +827,7 @@ fn folder_from_doc(r: &RegionDoc) -> Option<TakeFolder> {
                     vel: n.vel.clamp(1, 127),
                     mute: n.mute,
                     lyric: crate::lyrics::Lyric::new(&n.lyric),
+                    phoneme: crate::lyrics::Lyric::NONE,
                 })
                 .collect(),
             controls: t
@@ -856,6 +862,36 @@ fn folder_from_doc(r: &RegionDoc) -> Option<TakeFolder> {
         len,
         open: false,
     })
+}
+
+fn aria_to_doc(
+    a: &crate::aria_voice::AriaPart,
+    notes: &[crate::model::Note],
+) -> prowave_project::AriaDoc {
+    let aliases = notes
+        .iter()
+        .rposition(|note| !note.phoneme.is_empty())
+        .map_or(0, |i| i + 1);
+    prowave_project::AriaDoc {
+        lyrics: a.legacy_lyrics.clone(),
+        voicebank: a.voicebank.clone(),
+        phonemes: notes[..aliases]
+            .iter()
+            .map(|note| note.phoneme.as_str().to_owned())
+            .collect(),
+    }
+}
+
+fn aria_from_doc(d: &prowave_project::AriaDoc) -> crate::aria_voice::AriaPart {
+    crate::aria_voice::AriaPart {
+        legacy_lyrics: d
+            .lyrics
+            .chars()
+            .take(crate::aria_voice::MAX_LYRIC_CHARS)
+            .collect(),
+        voicebank: d.voicebank.clone(),
+        rendered: None,
+    }
 }
 
 pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Project, Vec<String>) {
@@ -921,13 +957,19 @@ pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Pro
                 notes: r
                     .notes
                     .iter()
-                    .map(|n| Note {
+                    .enumerate()
+                    .map(|(i, n)| Note {
                         start: finite_in(n.start, 0.0, MAX_BEATS, 0.0),
                         len: finite_in(n.len, 1.0 / 960.0, MAX_BEATS, 0.25),
                         pitch: n.pitch.min(127),
                         vel: n.vel.clamp(1, 127),
                         mute: n.mute,
                         lyric: crate::lyrics::Lyric::new(&n.lyric),
+                        phoneme: r
+                            .aria
+                            .as_ref()
+                            .and_then(|a| a.phonemes.get(i))
+                            .map_or(crate::lyrics::Lyric::NONE, |s| crate::lyrics::Lyric::new(s)),
                     })
                     .collect(),
                 controls: r
@@ -941,6 +983,7 @@ pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Pro
                     .collect(),
                 folder: None,
                 generated: generated_from_doc(r),
+                aria: r.aria.as_ref().map(aria_from_doc),
                 audio,
                 missing,
                 params: RegionParams {
@@ -1917,6 +1960,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn aria_round_trips_voicebank_note_lyrics_and_aliases_without_cached_sound() {
+        use crate::aria_voice::AriaPart;
+        use crate::model::{Note, Region, RegionParams};
+        let mut p = Project::empty();
+        let ti = p.add_track(TrackKind::Aria);
+        p.tracks[ti].regions.push(Region {
+            name: "Verse".into(),
+            start_bar: 2.0,
+            len_bars: 2.0,
+            notes: vec![Note {
+                start: 0.0,
+                len: 1.0,
+                pitch: 60,
+                vel: 90,
+                lyric: crate::lyrics::Lyric::new("word"),
+                phoneme: crate::lyrics::Lyric::new("あ"),
+                ..Note::default()
+            }],
+            controls: Vec::new(),
+            folder: None,
+            audio: None,
+            missing: None,
+            params: RegionParams::default(),
+            generated: None,
+            aria: Some(AriaPart {
+                voicebank: Some("Voicebanks/Singer".into()),
+                rendered: Some(77),
+                ..Default::default()
+            }),
+        });
+        let (doc, _) = to_doc(&p);
+        assert_eq!(doc.tracks[ti].kind, prowave_project::TrackKindDoc::Aria);
+        assert_eq!(
+            doc.tracks[ti].regions[0].audio, None,
+            "the sound is not saved"
+        );
+        let doc = serde_json::from_slice(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let (q, warnings) = from_doc(&doc, Path::new("."), &egui::Context::default());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(q.tracks[ti].kind, TrackKind::Aria);
+        let r = &q.tracks[ti].regions[0];
+        let a = r.aria.as_ref().expect("the words and voice come back");
+        assert_eq!(a.voicebank.as_deref(), Some(Path::new("Voicebanks/Singer")));
+        assert_eq!(a.rendered, None, "not made yet");
+        assert!(r.audio.is_none());
+        assert_eq!(r.notes.len(), 1);
+        assert_eq!(r.notes[0].lyric.as_str(), "word");
+        assert_eq!(r.notes[0].phoneme.as_str(), "あ");
+    }
+
+    #[test]
     fn a_ladspa_effect_is_saved_with_its_plugin_and_a_plugin_less_one_is_dropped() {
         use crate::model::Insert;
         let id = crate::plugins::intern(&crate::plugins::PluginRef {
@@ -2820,6 +2914,7 @@ pub(crate) mod tests {
             vel: 90,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         };
         let pedal = |val: u8| Control {
             start: 0.0,

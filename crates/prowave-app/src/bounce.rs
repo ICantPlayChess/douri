@@ -965,6 +965,7 @@ mod tests {
             missing: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 
@@ -976,6 +977,7 @@ mod tests {
             vel: 100,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 

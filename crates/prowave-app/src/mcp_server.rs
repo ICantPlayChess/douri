@@ -1202,6 +1202,7 @@ impl McpEngine {
                     audio: None,
                     missing: None,
                     generated: None,
+                    aria: None,
                 };
                 let r_idx = p.tracks[ti].regions.len();
                 p.tracks[ti].regions.push(region);

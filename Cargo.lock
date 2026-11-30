@@ -1189,6 +1189,7 @@ dependencies = [
  "eframe",
  "egui 0.37.0",
  "egui-phosphor",
+ "encoding_rs",
  "flate2",
  "human-panic",
  "image",

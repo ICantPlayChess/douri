@@ -311,6 +311,7 @@ mod tests {
                 vel: 100,
                 mute: false,
                 lyric: crate::lyrics::Lyric::default(),
+                phoneme: crate::lyrics::Lyric::NONE,
             })
             .collect();
         p.tracks[1].regions[0].notes = (0..8)
@@ -321,6 +322,7 @@ mod tests {
                 vel: 100,
                 mute: false,
                 lyric: crate::lyrics::Lyric::default(),
+                phoneme: crate::lyrics::Lyric::NONE,
             })
             .collect();
         set_groove_track(&mut p, Some(0));

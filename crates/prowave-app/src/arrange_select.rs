@@ -175,6 +175,7 @@ pub(crate) mod tests {
             audio: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 

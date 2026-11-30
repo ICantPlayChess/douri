@@ -706,6 +706,7 @@ pub fn import(p: &mut Project, file: &MidiFile) -> usize {
             missing: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         });
         made += 1;
     }
@@ -1450,6 +1451,7 @@ mod tests {
                 vel: 100,
                 mute: false,
                 lyric: crate::lyrics::Lyric::default(),
+                phoneme: crate::lyrics::Lyric::NONE,
             }],
             controls: Vec::new(),
             folder: None,
@@ -1457,6 +1459,7 @@ mod tests {
             missing: None,
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         });
         let out = write(&export(&q, None));
         let again = parse(&out).expect("the exported file reads");

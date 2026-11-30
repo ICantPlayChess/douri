@@ -778,6 +778,9 @@ pub struct EngineState {
     pub gain_reduction: [f32; MAX_TRACKS],
     /// Level (linear) going into the Space Designer of each strip, for its Input meter.
     pub fx_input: [f32; MAX_TRACKS],
+    /// What the pitch corrector of each strip last heard, made and aimed at (MIDI notes; NaN
+    /// when it has none or the sound is not voiced), for its window.
+    pub pitch: [[f32; 3]; MAX_TRACKS],
     /// The same two for the master bus's effects: gain reduction in dB and Space Designer input.
     pub master_reduction: f32,
     pub master_fx_input: f32,
@@ -806,6 +809,7 @@ impl Default for EngineState {
             track_peaks: [(0.0, 0.0); MAX_TRACKS],
             gain_reduction: [0.0; MAX_TRACKS],
             fx_input: [0.0; MAX_TRACKS],
+            pitch: [[f32::NAN; 3]; MAX_TRACKS],
             master_reduction: 0.0,
             master_fx_input: 0.0,
             block_frames: 0,
@@ -827,6 +831,11 @@ impl EngineState {
     /// The level going into the Space Designer of `track` (linear; 0 when it has none).
     pub fn fx_input(&self, track: usize) -> f32 {
         self.fx_input.get(track).copied().unwrap_or(0.0)
+    }
+
+    /// The pitch corrector's reading on `track`: heard, made, aimed at (NaN when none).
+    pub fn pitch(&self, track: usize) -> [f32; 3] {
+        self.pitch.get(track).copied().unwrap_or([f32::NAN; 3])
     }
 
     /// Post-fader (left, right) peak of `track`, linear; silence for a track out of range.
@@ -3062,6 +3071,9 @@ impl EngineCore {
             let t = t as usize;
             shown.gain_reduction[t] = self.chains[t].as_ref().map_or(0.0, |c| c.reduction_db());
             shown.fx_input[t] = self.chains[t].as_ref().map_or(0.0, |c| c.input_level());
+            shown.pitch[t] = self.chains[t]
+                .as_ref()
+                .map_or([f32::NAN; 3], |c| c.pitch_reading());
         }
         shown.master_reduction = self.master_chain.as_ref().map_or(0.0, |c| c.reduction_db());
         shown.master_fx_input = self.master_chain.as_ref().map_or(0.0, |c| c.input_level());

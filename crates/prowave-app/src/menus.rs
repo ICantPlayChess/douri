@@ -497,6 +497,7 @@ const WINDOW: &[&str] = &[
     "Get Free Plug-ins",
     "MultiMeter",
     "Lantern",
+    "Aria",
     "Video",
     "-",
     "Bring All to Front",
@@ -882,6 +883,7 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
         | "Stem Splitter…"
         | "Eclipsa Audio…"
         | "Spatial Panner…"
+        | "Aria"
         | "Lantern" => true,
         "Delete Automation" => p
             .tracks
@@ -1393,6 +1395,7 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         "Get Free Plug-ins" => s.free_plugins.toggle(),
         "MultiMeter" => s.show_multimeter = !s.show_multimeter,
         "Capstone…" => crate::capstone_ui::toggle(s),
+        "Aria" => s.aria.open = !s.aria.open,
         // The ports are listed again whenever the window is opened.
         "Lantern" => {
             s.lantern.open = !s.lantern.open;
@@ -2409,7 +2412,8 @@ mod tests {
                         s.stem_splitter.open,
                         s.diagnostics_window.open,
                         s.lantern.open,
-                        s.capstone.open
+                        s.capstone.open,
+                        s.aria.open
                     )
                 ),
                 (

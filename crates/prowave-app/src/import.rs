@@ -84,6 +84,7 @@ pub fn import_audio_at(
         controls: Vec::new(),
         folder: None,
         generated: None,
+        aria: None,
         audio: Some(audio_region(file, ctx)),
         missing: None,
         params: RegionParams::default(),

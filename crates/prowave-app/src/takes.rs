@@ -207,6 +207,7 @@ mod tests {
             vel: 100,
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 

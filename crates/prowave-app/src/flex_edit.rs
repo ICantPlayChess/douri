@@ -678,6 +678,7 @@ fn midi_track_from(
                 vel: (40.0 + 87.0 * n.level.clamp(0.0, 1.0)).round() as u8,
                 mute: false,
                 lyric: crate::lyrics::Lyric::default(),
+                phoneme: crate::lyrics::Lyric::NONE,
             }
         })
         .collect();
@@ -692,6 +693,7 @@ fn midi_track_from(
         missing: None,
         params: crate::model::RegionParams::default(),
         generated: None,
+        aria: None,
     };
     let mut track = Track::new(
         format!("{} (Flex Pitch)", p.tracks[t].name),
@@ -721,7 +723,7 @@ const MAX_RENDERS: usize = 4;
 
 /// Removes sounds nobody asked for in a while (once per run), so the folder does not grow
 /// without end.
-fn clean_cache(dir: &std::path::Path, days: u64) {
+pub(crate) fn clean_cache(dir: &std::path::Path, days: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

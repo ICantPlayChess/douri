@@ -668,6 +668,7 @@ pub fn slice_sample_to_drum_kit_stack(
             vel: 100,
             mute: false,
             lyric: Default::default(),
+            phoneme: crate::lyrics::Lyric::NONE,
         });
     }
 

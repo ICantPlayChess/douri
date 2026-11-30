@@ -55,16 +55,22 @@ pub(crate) fn cut_selected(p: &mut Project, v: &mut TracksView, clip: &mut Regio
 }
 
 /// Whether the clipboard regions fit the selected track: audio regions go on audio tracks, the
-/// others on tracks that play MIDI.
+/// others on tracks that play MIDI; a sung region only on an Aria track (which also takes
+/// regions of notes).
 pub(crate) fn can_paste(p: &Project, clip: &RegionClip) -> bool {
     let Some(track) = p.tracks.get(p.selected_track) else {
         return false;
     };
-    !clip.is_empty()
-        && track.kind.has_regions()
-        && clip
-            .iter()
-            .all(|r| r.audio.is_some() == (track.kind == TrackKind::Audio))
+    !clip.is_empty() && clip.iter().all(|r| region_fits(r, track.kind))
+}
+
+fn region_fits(region: &Region, kind: TrackKind) -> bool {
+    kind.has_regions()
+        && if region.aria.is_some() {
+            kind == TrackKind::Aria
+        } else {
+            region.is_audio() == (kind == TrackKind::Audio)
+        }
 }
 
 /// Puts copies of the clipboard regions on the selected track, the earliest at the playhead,
@@ -125,7 +131,7 @@ pub(crate) fn fits_rows(p: &Project, group: &[(usize, usize, f64)], rows: isize)
         let Some(to) = t.checked_add_signed(rows).and_then(|to| p.tracks.get(to)) else {
             return false;
         };
-        to.kind.has_regions() && region.audio.is_some() == (to.kind == TrackKind::Audio)
+        region_fits(region, to.kind)
     })
 }
 
@@ -893,6 +899,7 @@ mod tests {
             vel: 90,
             mute: false,
             lyric: crate::lyrics::Lyric::NONE,
+            phoneme: crate::lyrics::Lyric::NONE,
         }
     }
 
@@ -1075,6 +1082,25 @@ mod tests {
         p.tracks[0].regions[0].audio = Some(a);
         p.position_beats = middle_of_recording(&p);
         assert!(!can_split(&p, &v));
+    }
+
+    #[test]
+    fn a_sung_region_goes_on_an_aria_track_and_notes_may_go_there_too() {
+        let (mut p, mut v) = rig();
+        let aria = p.add_track(TrackKind::Aria);
+        // Notes copied from the first track may go on an Aria track; they get words there.
+        v.select_many(&[(0, 0)]);
+        let mut clip = Vec::new();
+        assert!(copy_selected(&p, &v, &mut clip));
+        p.selected_track = aria;
+        assert!(can_paste(&p, &clip));
+        // A sung region may not go on a software instrument track.
+        p.tracks[0].regions[0].aria = Some(crate::aria_voice::AriaPart::default());
+        let mut sung = Vec::new();
+        assert!(copy_selected(&p, &v, &mut sung));
+        assert!(can_paste(&p, &sung), "on the Aria track");
+        p.selected_track = 0;
+        assert!(!can_paste(&p, &sung), "not on an instrument");
     }
 
     #[test]

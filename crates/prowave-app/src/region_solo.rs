@@ -62,6 +62,7 @@ mod tests {
                     vel: 100,
                     mute: false,
                     lyric: crate::lyrics::Lyric::NONE,
+                    phoneme: crate::lyrics::Lyric::NONE,
                 }],
                 controls: Vec::new(),
                 folder: None,
@@ -69,6 +70,7 @@ mod tests {
                 missing: None,
                 params: Default::default(),
                 generated: None,
+                aria: None,
             });
         p.tracks[0].regions = vec![r.clone(), r.clone()];
         p.tracks[1].regions = vec![r.clone()];

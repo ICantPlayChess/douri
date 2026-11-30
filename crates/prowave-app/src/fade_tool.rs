@@ -275,6 +275,7 @@ pub(crate) mod tests {
             }),
             params: RegionParams::default(),
             generated: None,
+            aria: None,
         }
     }
 
