@@ -454,6 +454,7 @@ mod tests {
         Note {
             lyric: crate::lyrics::Lyric::NONE,
             phoneme: crate::lyrics::Lyric::NONE,
+            aria_id: None,
             mute: false,
             start,
             len: 1.0,

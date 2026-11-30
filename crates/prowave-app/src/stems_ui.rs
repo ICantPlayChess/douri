@@ -1115,6 +1115,7 @@ pub fn extract_kit_and_groove_to_project(
             mute: false,
             lyric: Default::default(),
             phoneme: crate::lyrics::Lyric::NONE,
+            aria_id: None,
         });
     }
     midi_track.regions.push(midi_region);

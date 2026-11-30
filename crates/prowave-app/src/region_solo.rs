@@ -63,6 +63,7 @@ mod tests {
                     mute: false,
                     lyric: crate::lyrics::Lyric::NONE,
                     phoneme: crate::lyrics::Lyric::NONE,
+                    aria_id: None,
                 }],
                 controls: Vec::new(),
                 folder: None,

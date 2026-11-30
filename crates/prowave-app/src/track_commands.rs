@@ -358,7 +358,7 @@ pub(crate) fn toggle_editor(p: &Project, s: &mut UiState) {
     use crate::Bottom;
     if matches!(
         s.bottom,
-        Bottom::PianoRoll | Bottom::PitchEditor | Bottom::SessionPlayer
+        Bottom::PianoRoll | Bottom::Aria | Bottom::PitchEditor | Bottom::SessionPlayer
     ) {
         s.bottom = Bottom::Mixer;
         s.show_mixer = false;
@@ -369,6 +369,14 @@ pub(crate) fn toggle_editor(p: &Project, s: &mut UiState) {
         .selection()
         .into_iter()
         .find(|&(t, r)| p.tracks.get(t).is_some_and(|tr| r < tr.regions.len()));
+    let track = first.map_or(p.selected_track, |(t, _)| t);
+    if p.tracks
+        .get(track)
+        .is_some_and(|t| t.kind == TrackKind::Aria)
+    {
+        s.bottom = Bottom::Aria;
+        return;
+    }
     let is_session = match first {
         Some((t, r)) => matches!(
             p.tracks[t].regions[r].generated.as_ref().map(|g| &g.source),
@@ -432,6 +440,7 @@ pub(crate) mod tests {
             notes: vec![Note {
                 lyric: crate::lyrics::Lyric::NONE,
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
                 mute: false,
                 start: 0.0,
                 len: 1.0,

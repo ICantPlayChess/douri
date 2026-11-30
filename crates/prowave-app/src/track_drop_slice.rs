@@ -669,6 +669,7 @@ pub fn slice_sample_to_drum_kit_stack(
             mute: false,
             lyric: Default::default(),
             phoneme: crate::lyrics::Lyric::NONE,
+            aria_id: None,
         });
     }
 

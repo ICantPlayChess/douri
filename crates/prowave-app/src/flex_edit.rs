@@ -679,6 +679,7 @@ fn midi_track_from(
                 mute: false,
                 lyric: crate::lyrics::Lyric::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             }
         })
         .collect();

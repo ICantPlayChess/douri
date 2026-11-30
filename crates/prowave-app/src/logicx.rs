@@ -466,6 +466,7 @@ fn midi_regions(p: &Project, strip: &logic::Track, tpq: u32, unread: &mut Unread
                     vel: n.velocity.clamp(1, 127),
                     lyric: crate::lyrics::Lyric::NONE,
                     phoneme: crate::lyrics::Lyric::NONE,
+                    aria_id: None,
                     mute: false,
                 })
                 .collect();

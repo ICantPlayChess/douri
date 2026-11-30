@@ -1959,6 +1959,7 @@ mod tests {
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
             phoneme: crate::lyrics::Lyric::NONE,
+            aria_id: None,
         }
     }
 

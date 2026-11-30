@@ -1,589 +1,1642 @@
-//! Aria edits MIDI lyrics and phoneme aliases, and plays back the rendered phrases.
-//!
-//! The editor gives the worker an [`AriaRenderJob`] snapshot and caches the finished WAV.
-//! The separation follows OpenUtau (MIT License; Copyright (c) 2014 StAkira / OpenUtau
-//! contributors). The audio callback only plays the finished file.
-use crate::aria_voice::{self, AriaNote, AriaPart, AriaRenderJob, Resampler, Voicebank};
-use crate::i18n::{tr, trf};
-use crate::model::{Project, Region, TrackKind};
-use crate::{theme, UiState};
-use prowave_engine::AudioFile;
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Once};
-use std::time::{Duration, Instant};
+//! Docked vocal editor. The setup window and render workers live in `aria_track`.
 
-const SETTLE: Duration = Duration::from_millis(400);
-const MAX_RENDERS: usize = 2;
+use crate::aria_track;
+use crate::daw_knob::{self, DawKnobConfig, DawKnobStyle};
+use crate::i18n::tr;
+use crate::model::{Note, Project, Region, TrackKind};
+use crate::piano_tools::{self, Tool as PianoTool};
+use crate::tracks_area::{self, Snap};
+use crate::{theme, Bottom, UiState};
+use egui::{pos2, vec2, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use prowave_project::aria::{NoteData, Parameter, Phonemizer};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
-struct Render {
-    key: u64,
-    result: Receiver<Result<AudioFile, String>>,
+const TAB_HEIGHT: f32 = 26.0;
+const TICKS: f32 = 480.0;
+const MIN_NOTE: f32 = 1.0 / TICKS;
+
+type Target = (usize, usize);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Tool {
+    #[default]
+    Pointer,
+    Pencil,
+    Scissors,
+    Curve,
 }
 
-type BankResult = Result<Arc<Voicebank>, String>;
-
-#[derive(Default)]
-pub struct AriaState {
-    pub open: bool,
-    window: Option<(egui::LayerId, egui::Rect)>,
-    default_bank: Option<PathBuf>,
-    banks: HashMap<PathBuf, BankResult>,
-    scanning: Option<(PathBuf, Receiver<BankResult>)>,
-    // Only the local file picker sets the executable; project data never does.
-    resampler: Resampler,
-    cache_dir: Option<PathBuf>,
-    renders: Vec<Render>,
-    seen: HashMap<(usize, usize), (u64, Instant)>,
-    errors: HashMap<u64, String>,
+struct Drag {
+    anchor: Pos2,
+    notes: Vec<(usize, Note)>,
+    resize: bool,
 }
 
-fn ordered_notes(r: &Region) -> Vec<usize> {
-    let mut notes: Vec<_> = r
-        .notes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, n)| (n.start.is_finite() && n.len.is_finite() && n.len > 0.0).then_some(i))
-        .collect();
-    notes.sort_by(|&a, &b| {
-        let (a, b) = (&r.notes[a], &r.notes[b]);
-        a.start.total_cmp(&b.start).then(b.pitch.cmp(&a.pitch))
-    });
-    notes.dedup_by(|b, a| (r.notes[*a].start - r.notes[*b].start).abs() < 1e-4);
-    notes
+pub struct AriaDock {
+    active: Option<(usize, Option<Target>)>,
+    target: Option<Target>,
+    linked: bool,
+    catch: bool,
+    catch_jump: bool,
+    selected: BTreeSet<usize>,
+    focus: Option<usize>,
+    inline: Option<usize>,
+    drag: Option<Drag>,
+    tool: Tool,
+    parameter: Parameter,
+    batch: String,
+    show_timing: bool,
+    show_pitch: bool,
+    beat_px: f32,
+    key_h: f32,
+    scroll: f32,
+    center_pitch: Option<f32>,
 }
 
-fn line_of(p: &Project, ti: usize, r: &Region, part: &AriaPart) -> Vec<AriaNote> {
-    let map = p.tempo_map();
-    let origin = p.region_start_beats(r);
-    let at = |beat: f64| map.seconds_at(origin + beat) - map.seconds_at(origin);
-    let region_end = p.region_len_beats(r);
-    let shift = i32::from(r.params.transpose) + i32::from(p.tracks[ti].params.transpose);
-    let notes = ordered_notes(r);
-    let mut words = part.legacy_lyrics.split_whitespace();
-    notes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &idx)| {
-            let n = &r.notes[idx];
-            let word = words.next().unwrap_or_default();
-            let start = f64::from(n.start).max(0.0);
-            let end = f64::from(n.start + n.len).min(region_end).min(
-                notes
-                    .get(i + 1)
-                    .map_or(region_end, |&next| f64::from(r.notes[next].start)),
-            );
-            let duration = at(end) - at(start);
-            (!n.mute && duration.is_finite() && duration > 0.0).then(|| AriaNote {
-                start: at(start),
-                duration,
-                pitch: (i32::from(n.pitch) + shift).clamp(0, 127) as u8,
-                velocity: n.vel,
-                lyric: if n.lyric.is_empty() {
-                    word
-                } else {
-                    n.lyric.as_str()
-                }
-                .into(),
-                phoneme: n.phoneme.as_str().into(),
-                ..AriaNote::default()
-            })
+impl Default for AriaDock {
+    fn default() -> Self {
+        Self {
+            active: None,
+            target: None,
+            linked: true,
+            catch: false,
+            catch_jump: false,
+            selected: BTreeSet::new(),
+            focus: None,
+            inline: None,
+            drag: None,
+            tool: Tool::Pointer,
+            parameter: Parameter::Velocity,
+            batch: String::new(),
+            show_timing: true,
+            show_pitch: true,
+            beat_px: 84.0,
+            key_h: 16.0,
+            scroll: 0.0,
+            center_pitch: None,
+        }
+    }
+}
+
+impl AriaDock {
+    pub fn reset_notes(&mut self) {
+        self.selected.clear();
+        self.focus = None;
+        self.inline = None;
+        self.drag = None;
+        self.center_pitch = None;
+    }
+
+    pub(crate) fn select(&mut self, index: usize, additive: bool) {
+        if additive {
+            if !self.selected.insert(index) {
+                self.selected.remove(&index);
+            }
+        } else {
+            self.selected.clear();
+            self.selected.insert(index);
+        }
+        self.focus = if self.selected.contains(&index) {
+            Some(index)
+        } else {
+            self.selected.last().copied()
+        };
+    }
+
+    pub fn target(&self, p: &Project) -> Option<Target> {
+        self.target.filter(|&(t, r)| {
+            p.tracks
+                .get(t)
+                .filter(|track| track.kind == TrackKind::Aria)
+                .and_then(|track| track.regions.get(r))
+                .is_some_and(|region| !region.is_audio())
         })
-        .collect()
+    }
+
+    pub fn forget_target(&mut self) {
+        self.target = None;
+        self.active = None;
+        self.reset_notes();
+    }
+
+    pub fn is_pinned(&self, p: &Project) -> bool {
+        !self.linked && self.target(p).is_some()
+    }
 }
 
-fn poll_banks(ctx: &egui::Context, p: &Project, state: &mut AriaState) {
-    let paths: HashSet<_> = p
+pub fn route(p: &Project, s: &mut UiState) {
+    let current = aria_track::selected(p, s);
+    let dock = &mut s.aria_dock;
+    let active = p
         .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Aria)
-        .flat_map(|t| &t.regions)
-        .filter_map(|r| r.aria.as_ref()?.voicebank.clone())
-        .chain(state.default_bank.clone())
-        .collect();
-    if let Some((path, rx)) = state.scanning.take() {
-        match rx.try_recv() {
-            Ok(result) => {
-                state.banks.insert(path, result);
-            }
-            Err(TryRecvError::Disconnected) => {
-                state
-                    .banks
-                    .insert(path, Err("voicebank worker stopped".into()));
-            }
-            Err(TryRecvError::Empty) => state.scanning = Some((path, rx)),
+        .get(p.selected_track)
+        .filter(|track| track.kind == TrackKind::Aria)
+        .map(|_| (p.selected_track, s.tracks.selected));
+    if active != dock.active {
+        if active.is_some() {
+            s.bottom = Bottom::Aria;
+        } else if s.bottom == Bottom::Aria && dock.linked {
+            s.bottom = Bottom::PianoRoll;
         }
+        dock.active = active;
     }
-    state.banks.retain(|path, _| paths.contains(path));
-    if state.scanning.is_none() {
-        if let Some(path) = paths
-            .into_iter()
-            .find(|path| !state.banks.contains_key(path))
-        {
-            let (tx, rx) = mpsc::channel();
-            let job = path.clone();
-            let repaint = ctx.clone();
-            match std::thread::Builder::new()
-                .name("douri-voicebank".into())
-                .spawn(move || {
-                    let _ = tx.send(Voicebank::load(&job).map(Arc::new));
-                    repaint.request_repaint();
-                }) {
-                Ok(_) => state.scanning = Some((path, rx)),
-                Err(e) => {
-                    state.banks.insert(path, Err(e.to_string()));
-                }
-            }
-        }
+    if (dock.linked || dock.target(p).is_none()) && dock.target != current {
+        dock.target = current;
+        dock.reset_notes();
+        dock.scroll = 0.0;
     }
 }
 
-fn cache_dir() -> PathBuf {
-    crate::recent_files::config_dir()
-        .map(|dir| dir.join("aria-cache"))
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("douri-aria-{}", std::process::id())))
-}
-
-fn render_file(dir: &Path, job: &AriaRenderJob, key: u64) -> Result<AudioFile, String> {
-    static CLEANED: Once = Once::new();
-    CLEANED.call_once(|| crate::flex_edit::clean_cache(dir, 14));
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{key:016x}.wav"));
-    if path.is_file() {
-        match AudioFile::open(&path) {
-            Ok(file) => return Ok(file),
-            Err(e) => tracing::warn!("rebuilding Aria cache {}: {e}", path.display()),
-        }
-    }
-    let stereo = job.render()?;
-    let temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    prowave_engine::write_wav(temp.path(), &stereo, aria_voice::RATE).map_err(|e| e.to_string())?;
-    temp.persist(&path).map_err(|e| e.to_string())?;
-    AudioFile::open(&path).map_err(|e| e.to_string())
-}
-
-pub fn poll(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
-    let state = &mut s.aria;
-    for track in p.tracks.iter_mut().filter(|t| t.kind == TrackKind::Aria) {
-        for region in &mut track.regions {
-            if region.aria.is_none() && region.audio.is_none() {
-                region.aria = Some(AriaPart {
-                    voicebank: state.default_bank.clone(),
-                    ..AriaPart::default()
-                });
-            }
-        }
-    }
-    poll_banks(ctx, p, state);
-    let mut done = HashMap::new();
-    state.renders.retain(|job| {
-        match job.result.try_recv() {
-            Ok(result) => {
-                done.insert(job.key, result);
-            }
-            Err(TryRecvError::Disconnected) => {
-                done.insert(job.key, Err("render worker stopped".into()));
-            }
-            Err(TryRecvError::Empty) => return true,
-        }
-        false
+fn tab_rects(ui: &Ui, area: Rect) -> [(&'static str, Rect); 3] {
+    let labels = [tr("Piano Roll"), tr("Step Sequencer"), tr("Aria")];
+    let widths = labels.map(|label| {
+        ui.painter()
+            .layout_no_wrap(label.into(), FontId::proportional(12.5), theme::TEXT)
+            .size()
+            .x
+            + 28.0
     });
-    let mut previous = std::mem::take(&mut state.seen);
-    let mut live_keys = HashSet::new();
-    for ti in 0..p.tracks.len() {
-        if p.tracks[ti].kind != TrackKind::Aria {
-            continue;
-        }
-        for ri in 0..p.tracks[ti].regions.len() {
-            let region = &p.tracks[ti].regions[ri];
-            let Some(part) = &region.aria else { continue };
-            let Some(bank) = part
-                .voicebank
-                .as_ref()
-                .and_then(|path| state.banks.get(path))
-                .and_then(|result| result.as_ref().ok())
-            else {
-                continue;
-            };
-            let line = line_of(p, ti, region, part);
-            if line.is_empty() {
-                let region = &mut p.tracks[ti].regions[ri];
-                if region.audio.take().is_some() {
-                    if let Some(part) = &mut region.aria {
-                        part.rendered = None;
-                    }
-                    p.song_rev += 1;
-                }
-                continue;
-            }
-            let job = AriaRenderJob::new(Arc::clone(bank), state.resampler.clone(), line);
-            let key = job.cache_key();
-            live_keys.insert(key);
-            let since = previous
-                .remove(&(ti, ri))
-                .filter(|(old, _)| *old == key)
-                .map_or_else(Instant::now, |(_, since)| since);
-            state.seen.insert((ti, ri), (key, since));
-            if part.rendered == Some(key) {
-                continue;
-            }
-            if let Some(result) = done.get(&key) {
-                match result {
-                    Ok(file) => {
-                        let region = &mut p.tracks[ti].regions[ri];
-                        region.audio = Some(crate::import::audio_region(file.clone(), ctx));
-                        if let Some(part) = &mut region.aria {
-                            part.rendered = Some(key);
-                        }
-                        p.song_rev += 1;
-                    }
-                    Err(e) if !state.errors.contains_key(&key) => {
-                        s.status = Some(trf("Aria: cannot make the sound: {}", &[e]));
-                        state.errors.insert(key, e.clone());
-                    }
-                    Err(_) => {}
-                }
-                continue;
-            }
-            if state.errors.contains_key(&key) || state.renders.iter().any(|j| j.key == key) {
-                continue;
-            }
-            if since.elapsed() < SETTLE {
-                ctx.request_repaint_after(SETTLE.saturating_sub(since.elapsed()));
-                continue;
-            }
-            if state.renders.len() >= MAX_RENDERS {
-                continue;
-            }
-            let (tx, result) = mpsc::channel();
-            let repaint = ctx.clone();
-            let dir = state.cache_dir.get_or_insert_with(cache_dir).clone();
-            match std::thread::Builder::new()
-                .name("douri-aria".into())
-                .spawn(move || {
-                    let _ = tx.send(render_file(&dir, &job, key));
-                    repaint.request_repaint();
-                }) {
-                Ok(_) => state.renders.push(Render { key, result }),
-                Err(e) => {
-                    s.status = Some(trf("Aria: cannot make the sound: {}", &[&e]));
-                    state.errors.insert(key, e.to_string());
-                }
-            }
-        }
+    // Preserve the existing Piano Roll/Step Sequencer switcher's positions.
+    let mut x = area.center().x - (widths[0] + widths[1]) * 0.5;
+    std::array::from_fn(|i| {
+        let rect =
+            Rect::from_min_size(pos2(x, area.top() + 3.0), vec2(widths[i], TAB_HEIGHT - 6.0));
+        x += widths[i];
+        (labels[i], rect)
+    })
+}
+
+fn tab(ui: &Ui, label: &str, rect: Rect, selected: bool) -> bool {
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("aria_tab", label)),
+        Sense::click(),
+    );
+    if selected || response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            4,
+            if selected {
+                theme::ACCENT_BLUE
+            } else {
+                theme::CARD_HOVER
+            },
+        );
     }
-    state.errors.retain(|key, _| live_keys.contains(key));
-    if state.scanning.is_some() || !state.renders.is_empty() {
-        ctx.request_repaint_after(Duration::from_millis(100));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.5),
+        if selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+    response.clicked()
+}
+
+pub fn tab_from_piano(ui: &Ui, area: Rect, s: &mut UiState) {
+    let (label, rect) = tab_rects(ui, area)[2];
+    if tab(ui, label, rect, false) {
+        s.bottom = Bottom::Aria;
     }
 }
 
-fn selected(p: &Project, s: &UiState) -> Option<(usize, usize)> {
-    let (ti, ri) = s.tracks.selected?;
-    let track = p.tracks.get(ti).filter(|t| t.kind == TrackKind::Aria)?;
-    track.regions.get(ri)?.aria.as_ref()?;
-    Some((ti, ri))
+fn label(parameter: Parameter) -> &'static str {
+    match parameter {
+        Parameter::Velocity => tr("Velocity"),
+        Parameter::Expression => tr("Expression"),
+        Parameter::Air => tr("Air"),
+        Parameter::Character => tr("Character"),
+        Parameter::Attack => tr("Attack"),
+        Parameter::PitchBend => tr("Pitch Bend"),
+    }
 }
 
-fn choose_bank(path: PathBuf, p: &mut Project, s: &mut UiState) {
-    s.aria.banks.remove(&path);
-    s.aria.errors.clear();
-    s.aria.default_bank = Some(path.clone());
-    if let Some((ti, ri)) = selected(p, s) {
-        let r = &mut p.tracks[ti].regions[ri];
-        if let Some(part) = &mut r.aria {
-            if part.voicebank.as_ref() != Some(&path) {
-                part.voicebank = Some(path);
-                part.rendered = None;
-                r.audio = None;
-                p.song_rev += 1;
-            }
+fn phonemizer_label(mode: Phonemizer) -> &'static str {
+    match mode {
+        Phonemizer::Auto => tr("Auto"),
+        Phonemizer::JaVcv => "JA VCV",
+        Phonemizer::JaCvvc => "JA CVVC",
+        Phonemizer::EnArpasing => "EN Arpasing",
+    }
+}
+
+fn batch_lyrics(region: &mut Region, dock: &AriaDock) -> bool {
+    let mut order: Vec<_> = (0..region.notes.len())
+        .filter(|i| dock.selected.is_empty() || dock.selected.contains(i))
+        .collect();
+    order.sort_by(|&a, &b| region.notes[a].start.total_cmp(&region.notes[b].start));
+    let mut changed = false;
+    for (i, word) in order.into_iter().zip(dock.batch.split_whitespace()) {
+        let note = &mut region.notes[i];
+        let lyric = crate::lyrics::Lyric::new(word);
+        if note.lyric != lyric {
+            note.lyric = lyric;
+            note.phoneme = Default::default();
+            changed = true;
         }
     }
+    changed
 }
 
-pub fn accept_drop(
-    ctx: &egui::Context,
-    pos: Option<egui::Pos2>,
-    path: &Path,
-    p: &mut Project,
-    s: &mut UiState,
-) -> bool {
-    if s.aria.open
-        && pos.zip(s.aria.window).is_some_and(|(pos, (layer, rect))| {
-            rect.contains(pos) && ctx.layer_id_at(pos) == Some(layer)
-        })
-        && path.is_dir()
-    {
-        choose_bank(path.to_path_buf(), p, s);
-        true
-    } else {
-        false
-    }
+enum InspectorAction {
+    None,
+    Setup,
+    Bank(Option<std::path::PathBuf>),
 }
 
-fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(theme::CARD_BG)
-        .stroke(theme::BORDER_STROKE)
-        .corner_radius(8.0)
-        .inner_margin(10.0)
-}
-
-pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
-    if !s.aria.open {
-        s.aria.window = None;
-        return;
-    }
-    let target = selected(p, s);
-    let path = match target {
-        Some((ti, ri)) => p.tracks[ti].regions[ri]
-            .aria
-            .as_ref()
-            .and_then(|a| a.voicebank.clone()),
-        None => s.aria.default_bank.clone(),
-    };
-    let state = &mut s.aria;
-    let mut open = true;
-    let mut picked = None;
-    let window = egui::Window::new(tr("Aria"))
-        .id(egui::Id::unique("aria_voicebank"))
-        .open(&mut open)
-        .default_width(475.0)
-        .frame(
-            egui::Frame::window(&ctx.global_style())
-                .fill(theme::CHROME_BG)
-                .stroke(theme::BORDER_STROKE),
-        )
-        .show(ctx, |ui| {
-            card().show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(tr("Voicebank"));
-                    if ui.button(tr("Choose Voicebank…")).clicked() {
-                        picked = rfd::FileDialog::new().pick_folder();
-                    }
-                });
-                ui.label(
-                    egui::RichText::new(tr("Drop a voicebank folder here."))
-                        .color(theme::TEXT_MUTED),
-                );
-                if let Some(path) = &path {
-                    let label = path.to_string_lossy();
-                    ui.add(egui::Label::new(label.as_ref()).truncate())
-                        .on_hover_text(label.as_ref());
-                    match state.banks.get(path) {
-                        Some(Ok(bank)) => {
-                            ui.strong(&bank.name);
-                            if !bank.author.is_empty() {
-                                ui.label(trf("Author: {}", &[&bank.author]));
-                            }
-                            if let Some(image) = &bank.image {
-                                ui.label(trf("Image: {}", &[&image.display()]));
-                            }
-                            ui.collapsing(tr("Phoneme aliases"), |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("aria_aliases")
-                                    .max_height(90.0)
-                                    .show_rows(
-                                        ui,
-                                        ui.text_style_height(&egui::TextStyle::Body),
-                                        bank.aliases().len(),
-                                        |ui, rows| {
-                                            for alias in
-                                                bank.aliases().skip(rows.start).take(rows.len())
-                                            {
-                                                ui.label(alias);
-                                            }
-                                        },
-                                    );
-                            });
-                        }
-                        Some(Err(e)) => {
-                            ui.colored_label(
-                                theme::ACCENT_AMBER,
-                                trf("Cannot read {}: {}", &[&path.display(), e]),
-                            );
-                        }
-                        None => {
-                            ui.spinner();
-                        }
-                    }
-                }
-            });
-            card().show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(tr("Resampler"));
-                    if ui.button(tr("Choose Resampler…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            state.resampler.executable = Some(path);
-                            state.errors.clear();
-                        }
-                    }
-                    if state.resampler.executable.is_some() && ui.button(tr("Clear")).clicked() {
-                        state.resampler.executable = None;
-                        state.errors.clear();
-                    }
-                });
-                if let Some(exe) = &state.resampler.executable {
-                    let label = exe.to_string_lossy();
-                    ui.add(egui::Label::new(label.as_ref()).truncate())
-                        .on_hover_text(label.as_ref());
-                } else {
-                    ui.label(egui::RichText::new(tr("Sample preview")).color(theme::TEXT_MUTED));
-                }
+fn inspector(
+    ui: &mut Ui,
+    dock: &mut AriaDock,
+    state: &aria_track::AriaState,
+    target: Target,
+    track_name: &str,
+    region: &mut Region,
+    changed: &mut bool,
+) -> InspectorAction {
+    let part = region.aria.get_or_insert_with(Default::default);
+    let mut action = InspectorAction::None;
+    let mut apply = false;
+    let mut edits = [None; 4];
+    let bank = state.bank(part.voicebank.as_deref());
+    let bank_name = bank.map_or_else(|| tr("No Voicebank"), |bank| bank.name.as_str());
+    let (status, detail) = state.render_status(target, part);
+    egui::ScrollArea::vertical()
+        .id_salt("vocal_inspector")
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(&region.name).strong()).truncate());
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut state.resampler.flags)
-                        .char_limit(128)
-                        .hint_text(tr("Resampler flags")),
+                    egui::Label::new(egui::RichText::new(track_name).color(theme::TEXT_MUTED))
+                        .truncate(),
                 );
+                ui.separator();
+                ui.strong(tr("Render"));
+                if let Some(detail) = detail {
+                    ui.colored_label(theme::ACCENT_AMBER, status)
+                        .on_hover_text(detail);
+                } else {
+                    ui.label(status);
+                }
             });
-            let Some((ti, ri)) = target else {
-                ui.label(tr("Select an Aria region to edit its notes."));
-                return;
-            };
-            let r = &mut p.tracks[ti].regions[ri];
-            let notes = ordered_notes(r);
-            if let Some(part) = r.aria.as_mut() {
-                let mut changed = false;
-                card().show(ui, |ui| {
-                    ui.strong(&r.name);
-                    if notes.is_empty() {
-                        ui.label(tr("No notes yet: draw some in the Piano Roll."));
-                        return;
+            ui.horizontal_wrapped(|ui| {
+                egui::Frame::new()
+                    .fill(theme::CARD_BG)
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(bank_name);
+                    });
+                if ui.small_button(tr("Import / Setup…")).clicked() {
+                    action = InspectorAction::Setup;
+                }
+            });
+            ui.separator();
+            ui.label(tr("Voicebank"));
+            egui::ComboBox::from_id_salt("bank")
+                .width(ui.available_width())
+                .selected_text(bank_name)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(part.voicebank.is_none(), tr("No Voicebank"))
+                        .clicked()
+                    {
+                        action = InspectorAction::Bank(None);
                     }
-                    let words: Vec<_> = part.legacy_lyrics.split_whitespace().collect();
-                    let row_height = ui.spacing().interact_size.y;
-                    egui::ScrollArea::vertical()
-                        .id_salt(("aria_notes", ti, ri))
-                        .max_height(220.0)
-                        .show_rows(ui, row_height, notes.len(), |ui, rows| {
-                            for i in rows {
-                                let mut lyric = r.notes[notes[i]].lyric.as_str().to_owned();
-                                let mut phoneme = r.notes[notes[i]].phoneme.as_str().to_owned();
-                                let pitch = prowave_engine::plumbline::key_scale::note_name(
-                                    i32::from(r.notes[notes[i]].pitch),
-                                );
-                                ui.push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized([34.0, row_height], egui::Label::new(pitch));
-                                        let width = ((ui.available_width()
-                                            - ui.spacing().item_spacing.x)
-                                            / 2.0)
-                                            .max(50.0);
-                                        if ui
-                                            .add_sized(
-                                                [width, row_height],
-                                                egui::TextEdit::singleline(&mut lyric)
-                                                    .char_limit(crate::lyrics::MAX_LYRIC)
-                                                    .hint_text(
-                                                        words
-                                                            .get(i)
-                                                            .copied()
-                                                            .unwrap_or(tr("Lyric")),
-                                                    ),
-                                            )
-                                            .changed()
-                                        {
-                                            r.notes[notes[i]].lyric =
-                                                crate::lyrics::Lyric::new(&lyric);
-                                            changed = true;
-                                        }
-                                        if ui
-                                            .add_sized(
-                                                [width, row_height],
-                                                egui::TextEdit::singleline(&mut phoneme)
-                                                    .char_limit(crate::lyrics::MAX_LYRIC)
-                                                    .hint_text(tr("Phoneme alias")),
-                                            )
-                                            .changed()
-                                        {
-                                            r.notes[notes[i]].phoneme =
-                                                crate::lyrics::Lyric::new(&phoneme);
-                                            changed = true;
-                                        }
-                                    })
-                                });
-                            }
-                        });
-                    if let Some((key, _)) = state.seen.get(&(ti, ri)) {
-                        if let Some(err) = state.errors.get(key) {
-                            ui.colored_label(
-                                theme::ACCENT_AMBER,
-                                trf("Aria: cannot make the sound: {}", &[err]),
-                            );
-                        } else {
-                            let label = if part.rendered == Some(*key) {
-                                tr("Ready")
-                            } else {
-                                tr("Singing…")
-                            };
-                            ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED));
+                    for (path, bank) in state.banks() {
+                        let active = part.voicebank.as_deref() == Some(path);
+                        if ui
+                            .selectable_label(active, &bank.name)
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            action = InspectorAction::Bank(Some(path.to_path_buf()));
                         }
                     }
                 });
-                if changed {
-                    p.song_rev += 1;
+            ui.label(tr("Voice Color"));
+            let colors = bank.map(|bank| bank.colors()).unwrap_or_default();
+            let voice = &mut part.settings.voice_color;
+            ui.add_enabled_ui(!colors.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("voice_color")
+                    .width(ui.available_width())
+                    .selected_text(if voice.is_empty() {
+                        tr("Default")
+                    } else {
+                        voice.as_str()
+                    })
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(voice.is_empty(), tr("Default"))
+                            .clicked()
+                            && !voice.is_empty()
+                        {
+                            voice.clear();
+                            *changed = true;
+                        }
+                        for color in colors.into_iter().filter(|color| !color.is_empty()) {
+                            if ui.selectable_label(*voice == color, color).clicked()
+                                && *voice != color
+                            {
+                                *voice = color.into();
+                                *changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.label(tr("Phonemizer"));
+            let mode = &mut part.settings.phonemizer;
+            egui::ComboBox::from_id_salt("phonemizer")
+                .width(ui.available_width())
+                .selected_text(phonemizer_label(*mode))
+                .show_ui(ui, |ui| {
+                    for value in [
+                        Phonemizer::Auto,
+                        Phonemizer::JaVcv,
+                        Phonemizer::JaCvvc,
+                        Phonemizer::EnArpasing,
+                    ] {
+                        *changed |= ui
+                            .selectable_value(mode, value, phonemizer_label(value))
+                            .changed();
+                    }
+                });
+            ui.label(tr("Batch Lyrics"));
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 66.0).max(55.0);
+                let text = ui.add(
+                    egui::TextEdit::singleline(&mut dock.batch)
+                        .desired_width(width)
+                        .char_limit(crate::aria_voice::MAX_LYRIC_CHARS),
+                );
+                apply = ui.small_button(tr("Apply")).clicked()
+                    || (text.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            });
+            ui.separator();
+            for (row, params) in Parameter::EXPRESSION.chunks_exact(2).enumerate() {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 67.0), Sense::hover());
+                let g = ui.painter_at(rect);
+                for (col, &param) in params.iter().enumerate() {
+                    let i = row * 2 + col;
+                    let cell = Rect::from_min_size(
+                        rect.min + vec2(col as f32 * rect.width() * 0.5, 0.0),
+                        vec2(rect.width() * 0.5, rect.height()),
+                    );
+                    let (min, max) = param.range();
+                    let current = dock
+                        .focus
+                        .and_then(|i| region.notes.get(i))
+                        .and_then(|note| part.data(note))
+                        .and_then(|data| data.expressions[i])
+                        .map_or_else(|| part.settings.value(param), |value| param.clamp(value));
+                    let result = daw_knob::draw_with_readout(
+                        ui,
+                        &g,
+                        cell,
+                        DawKnobConfig {
+                            id: ui.scope_id().with(("vocal_expression", i)),
+                            label: label(param),
+                            help_id: "aria",
+                            style: DawKnobStyle::Continuous,
+                            min,
+                            max,
+                            default: param.default_value(),
+                            log: false,
+                            bipolar: min < 0.0,
+                            accent: true,
+                            unit: "%",
+                            diameter: 36.0,
+                        },
+                        current,
+                        |value| format!("{value:.0}%"),
+                    );
+                    if result.changed {
+                        edits[i] = Some(result.value);
+                    }
                 }
             }
         });
-    state.open = open;
-    state.window = window
-        .filter(|_| open)
-        .map(|w| (w.response.layer_id, w.response.rect));
-    if let Some(path) = picked {
-        choose_bank(path, p, s);
+    for (i, value) in edits
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, v)| Some((i, v?)))
+    {
+        if dock.selected.is_empty() {
+            if let Some(part) = &mut region.aria {
+                part.settings.expressions[i] = Some(value);
+            }
+        } else {
+            for &note in &dock.selected {
+                if let Some(data) = aria_track::edit_data(region, note) {
+                    data.expressions[i] = Some(value);
+                }
+            }
+        }
+        *changed = true;
+    }
+    *changed |= apply && batch_lyrics(region, dock);
+    action
+}
+
+#[derive(Default)]
+struct Actions {
+    delete: bool,
+    select_all: bool,
+    batch: bool,
+    vibrato: bool,
+    clear_curve: bool,
+    undo: Option<crate::undo::UndoCmd>,
+}
+
+fn toolbar(ui: &mut Ui, dock: &mut AriaDock, snap: &mut Snap, undo: (bool, bool)) -> Actions {
+    let mut actions = Actions::default();
+    egui::Frame::new()
+        .fill(theme::SUB_TOOLBAR_BG)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.menu_button(tr("Edit"), |ui| {
+                    crate::widgets::undo_items(ui, undo.0, undo.1, &mut actions.undo);
+                    if ui.button(tr("Select All")).clicked() {
+                        actions.select_all = true;
+                        ui.close();
+                    }
+                    if ui.button(tr("Delete")).clicked() {
+                        actions.delete = true;
+                        ui.close();
+                    }
+                });
+                ui.menu_button(tr("Functions"), |ui| {
+                    for (name, action) in [
+                        (tr("Batch Lyrics"), &mut actions.batch),
+                        (tr("Vibrato"), &mut actions.vibrato),
+                        (tr("Clear Curve"), &mut actions.clear_curve),
+                    ] {
+                        if ui.button(name).clicked() {
+                            *action = true;
+                            ui.close();
+                        }
+                    }
+                });
+                ui.menu_button(tr("View"), |ui| {
+                    ui.checkbox(&mut dock.show_timing, tr("Voicebank Timing"));
+                    ui.checkbox(&mut dock.show_pitch, tr("Pitch Bend"));
+                    if ui.button(tr("Reset Zoom")).clicked() {
+                        dock.beat_px = 84.0;
+                        dock.key_h = 16.0;
+                        dock.center_pitch = None;
+                        dock.scroll = 0.0;
+                        ui.close();
+                    }
+                });
+                ui.separator();
+                for (tool, icon, name) in [
+                    (Tool::Pointer, PianoTool::Pointer, tr("Pointer Tool")),
+                    (Tool::Pencil, PianoTool::Pencil, tr("Pencil Tool")),
+                    (Tool::Scissors, PianoTool::Scissors, tr("Scissors Tool")),
+                    (Tool::Curve, PianoTool::Pointer, tr("Curve Tool")),
+                ] {
+                    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
+                    if dock.tool == tool || response.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            if dock.tool == tool {
+                                theme::ACCENT_BLUE
+                            } else {
+                                theme::CARD_HOVER
+                            },
+                        );
+                    }
+                    if tool == Tool::Curve {
+                        crate::icons::paint_regular(
+                            ui.painter(),
+                            rect,
+                            crate::icons::WAVEFORM,
+                            14.0,
+                            theme::TEXT,
+                        );
+                    } else {
+                        piano_tools::draw_icon(ui.painter(), rect.center(), icon, theme::TEXT);
+                    }
+                    if response.on_hover_text(name).clicked() {
+                        dock.tool = tool;
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let (rect, link) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
+                    if dock.linked || link.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            if dock.linked {
+                                theme::ACCENT_BLUE
+                            } else {
+                                theme::CARD_HOVER
+                            },
+                        );
+                    }
+                    crate::icons::paint_regular(
+                        ui.painter(),
+                        rect,
+                        crate::icons::LINK,
+                        13.0,
+                        theme::TEXT,
+                    );
+                    if link.on_hover_text(tr("Link")).clicked() {
+                        dock.linked = !dock.linked;
+                    }
+                    if ui.toggle_value(&mut dock.catch, tr("Catch")).clicked() {
+                        dock.catch_jump = dock.catch;
+                    }
+                });
+                egui::ComboBox::from_id_salt("aria_snap")
+                    .selected_text(snap.label())
+                    .width(85.0)
+                    .show_ui(ui, |ui| {
+                        for mode in Snap::ALL {
+                            ui.selectable_value(snap, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr("Snap:"));
+                ui.style_mut().spacing.slider_width = 62.0;
+                ui.add(
+                    egui::Slider::new(&mut dock.beat_px, 12.0..=400.0)
+                        .logarithmic(true)
+                        .show_value(false),
+                )
+                .on_hover_text(tr("Horizontal Zoom"));
+                ui.add(egui::Slider::new(&mut dock.key_h, 7.0..=28.0).show_value(false))
+                    .on_hover_text(tr("Vertical Zoom"));
+            });
+        });
+    actions
+}
+
+fn note_text(ui: &mut Ui, note: &mut Note) -> bool {
+    let mut changed = false;
+    for (label, field) in [
+        (tr("Lyric"), &mut note.lyric),
+        (tr("Phoneme"), &mut note.phoneme),
+    ] {
+        ui.label(label);
+        let mut text = field.as_str().to_owned();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .desired_width(67.0)
+                .hint_text(label),
+        );
+        if response.changed() {
+            *field = crate::lyrics::Lyric::new(&text);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn note_strip(ui: &mut Ui, note: Option<&mut Note>, len: f32) -> bool {
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(theme::CARD_BG)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(note) = note {
+                    let mut end = note.start + note.len;
+                    let start_max = (len - note.len).max(0.0);
+                    let mut number = |name, field: &mut f32, low, high| {
+                        ui.label(name);
+                        ui.add(
+                            egui::DragValue::new(field)
+                                .range(low..=high)
+                                .clamp_existing_to_range(false)
+                                .speed(0.02)
+                                .max_decimals(3),
+                        )
+                        .changed()
+                    };
+                    if number(tr("Start"), &mut note.start, 0.0, start_max) {
+                        changed = true;
+                        end = note.start + note.len;
+                    }
+                    let end_min = note.start + MIN_NOTE;
+                    if number(tr("End"), &mut end, end_min, len.max(end_min)) {
+                        note.len = end - note.start;
+                        changed = true;
+                    }
+                    changed |= number(
+                        tr("Length"),
+                        &mut note.len,
+                        MIN_NOTE,
+                        (len - note.start).max(MIN_NOTE),
+                    );
+                    ui.label(tr("Pitch"));
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut note.pitch).range(0..=127))
+                        .changed();
+                    ui.label(tr("Velocity"));
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut note.vel)
+                                .range(1..=127)
+                                .clamp_existing_to_range(false),
+                        )
+                        .changed();
+                    changed |= note_text(ui, note);
+                } else {
+                    ui.colored_label(theme::TEXT_MUTED, tr("Select a Note"));
+                }
+            });
+        });
+    changed
+}
+
+struct Grid<'a> {
+    rect: Rect,
+    beat_px: f32,
+    scroll: f32,
+    key_h: f32,
+    top_pitch: f32,
+    origin: f64,
+    length: f32,
+    snap: f32,
+    tempo: &'a prowave_engine::TempoMap,
+}
+
+impl Grid<'_> {
+    fn x(&self, beat: f32) -> f32 {
+        self.rect.left() + beat * self.beat_px - self.scroll
+    }
+
+    fn y(&self, pitch: f32) -> f32 {
+        self.rect.top() + (self.top_pitch - pitch) * self.key_h
+    }
+
+    fn beat(&self, x: f32) -> f32 {
+        (x - self.rect.left() + self.scroll) / self.beat_px
+    }
+
+    fn pitch(&self, y: f32) -> f32 {
+        self.top_pitch - (y - self.rect.top()) / self.key_h
+    }
+
+    fn quantize(&self, beat: f32) -> f32 {
+        tracks_area::snap_to(f64::from(beat), f64::from(self.snap)) as f32
+    }
+
+    fn seconds(&self, beat: f32) -> f64 {
+        self.tempo.seconds_at(self.origin + f64::from(beat))
+    }
+
+    fn beat_at_seconds(&self, seconds: f64) -> f32 {
+        (self.tempo.beat_at(seconds) - self.origin) as f32
+    }
+
+    fn phase(&self, note: Note, beat: f32) -> f32 {
+        let start = self.seconds(note.start);
+        let end = self.seconds(note.start + note.len);
+        ((self.seconds(beat) - start) / (end - start).max(f64::EPSILON)) as f32
+    }
+
+    fn note_rect(&self, note: Note) -> Rect {
+        let x = self.x(note.start);
+        let y = self.y(f32::from(note.pitch));
+        Rect::from_min_size(
+            pos2(x, y - 0.5 * self.key_h + 1.0),
+            vec2(
+                (note.len * self.beat_px - 1.0).max(2.0),
+                (self.key_h - 2.0).max(2.0),
+            ),
+        )
+    }
+}
+
+fn add_note(region: &mut Region, grid: &Grid<'_>, pos: Pos2) -> Option<usize> {
+    let start = grid.quantize(grid.beat(pos.x)).max(0.0);
+    if grid.length - start < MIN_NOTE {
+        return None;
+    }
+    let i = region.notes.len();
+    region.notes.push(Note {
+        start,
+        len: (0.5_f32.max(grid.snap)).min(grid.length - start),
+        pitch: grid.pitch(pos.y).round().clamp(0.0, 127.0) as u8,
+        vel: 100,
+        lyric: crate::lyrics::Lyric::new("a"),
+        ..Note::default()
+    });
+    Some(i)
+}
+
+fn split_note(region: &mut Region, index: usize, cut: f32, grid: &Grid<'_>) -> Option<usize> {
+    let mut tail = region.notes[index];
+    let left = cut - tail.start;
+    let right = tail.len - left;
+    if left < MIN_NOTE || right < MIN_NOTE {
+        return None;
+    }
+    let phase = grid.phase(tail, cut).clamp(0.0, 1.0);
+    if let Some((part, data)) = region.aria.as_mut().and_then(|part| {
+        let data = part.data(&tail)?.clone();
+        Some((part, data))
+    }) {
+        let mut head_data = data.clone();
+        let mut tail_data = data;
+        head_data.crop(0.0, phase);
+        tail_data.crop(phase, 1.0);
+        region.notes[index].aria_id = Some(part.insert_data(Arc::new(head_data)));
+        tail.aria_id = Some(part.insert_data(Arc::new(tail_data)));
+    }
+    region.notes[index].len = left;
+    tail.start = cut;
+    tail.len = right;
+    let i = region.notes.len();
+    region.notes.push(tail);
+    Some(i)
+}
+
+fn curve_point(
+    region: &mut Region,
+    i: usize,
+    parameter: Parameter,
+    grid: &Grid<'_>,
+    x: f32,
+    value: f32,
+) {
+    let note = region.notes[i];
+    let tick = (grid.beat(x) * TICKS).round() / TICKS;
+    let phase = grid.phase(note, tick).clamp(0.0, 1.0);
+    if let Some(data) = aria_track::edit_data(region, i) {
+        data.put_point(parameter, phase, value);
+    }
+}
+
+fn grid_input(ui: &Ui, grid: &Grid<'_>, region: &mut Region, dock: &mut AriaDock) -> bool {
+    let response = ui.interact(
+        grid.rect,
+        ui.scope_id().with("notes"),
+        Sense::click_and_drag(),
+    );
+    if response.hovered() {
+        let cursor = match dock.tool {
+            Tool::Pointer => egui::CursorIcon::Default,
+            _ => egui::CursorIcon::Crosshair,
+        };
+        ui.ctx().set_cursor_icon(cursor);
+    }
+    let Some(pos) = response.interact_pointer_pos() else {
+        if response.drag_stopped() {
+            dock.drag = None;
+        }
+        return false;
+    };
+    let hit = |pos| {
+        region
+            .notes
+            .iter()
+            .rposition(|&n| grid.note_rect(n).contains(pos))
+    };
+    let mut changed = false;
+    if response.double_clicked() && matches!(dock.tool, Tool::Pointer | Tool::Pencil) {
+        if let Some(i) = hit(pos) {
+            dock.select(i, false);
+            dock.inline = Some(i);
+            ui.memory_mut(|m| m.request_focus(inline_id(ui, i, false)));
+        }
+    } else if response.clicked() {
+        let i = hit(pos);
+        dock.inline = None;
+        match (dock.tool, i) {
+            (Tool::Pointer | Tool::Pencil, Some(i)) => {
+                dock.select(i, ui.input(|i| i.modifiers.shift || i.modifiers.command));
+            }
+            (Tool::Pointer, None) => {
+                dock.selected.clear();
+                dock.focus = None;
+            }
+            (Tool::Pencil, None) => {
+                if let Some(i) = add_note(region, grid, pos) {
+                    dock.select(i, false);
+                    changed = true;
+                }
+            }
+            (Tool::Scissors, Some(i)) => {
+                if let Some(i) = split_note(region, i, grid.quantize(grid.beat(pos.x)), grid) {
+                    dock.select(i, false);
+                    changed = true;
+                }
+            }
+            (Tool::Curve, Some(i)) => {
+                dock.select(i, false);
+                changed = true;
+                let cents = (grid.pitch(pos.y) - f32::from(region.notes[i].pitch)) * 100.0;
+                curve_point(region, i, Parameter::PitchBend, grid, pos.x, cents);
+            }
+            _ => {}
+        }
+    }
+    if response.drag_started() {
+        let anchor = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+        let start_note = region
+            .notes
+            .iter()
+            .rposition(|&n| grid.note_rect(n).contains(anchor));
+        dock.inline = None;
+        match dock.tool {
+            Tool::Pointer => {
+                if let Some(i) = start_note {
+                    if !dock.selected.contains(&i) {
+                        dock.select(i, false);
+                    }
+                    let resize = grid.note_rect(region.notes[i]).right() - anchor.x < 6.0;
+                    dock.drag = Some(Drag {
+                        anchor,
+                        notes: if resize {
+                            vec![(i, region.notes[i])]
+                        } else {
+                            dock.selected
+                                .iter()
+                                .map(|&j| (j, region.notes[j]))
+                                .collect()
+                        },
+                        resize,
+                    });
+                }
+            }
+            Tool::Pencil => {
+                if let Some(i) = start_note.or_else(|| add_note(region, grid, anchor)) {
+                    dock.select(i, false);
+                    dock.drag = Some(Drag {
+                        anchor,
+                        notes: vec![(i, region.notes[i])],
+                        resize: true,
+                    });
+                    changed |= start_note.is_none();
+                }
+            }
+            Tool::Curve => {
+                if let Some(i) = start_note {
+                    dock.select(i, false);
+                    dock.drag = Some(Drag {
+                        anchor,
+                        notes: vec![(i, region.notes[i])],
+                        resize: false,
+                    });
+                }
+            }
+            Tool::Scissors => {}
+        }
+    }
+    if let Some(drag) = dock
+        .drag
+        .as_ref()
+        .filter(|_| response.dragged() || response.drag_stopped())
+    {
+        if dock.tool == Tool::Curve {
+            let (i, note) = drag.notes[0];
+            let cents = (grid.pitch(pos.y) - f32::from(note.pitch)) * 100.0;
+            curve_point(region, i, Parameter::PitchBend, grid, pos.x, cents);
+            changed = true;
+        } else {
+            let beats = grid.quantize((pos.x - drag.anchor.x) / grid.beat_px);
+            let semitones = ((drag.anchor.y - pos.y) / grid.key_h).round() as i16;
+            let min_beat = drag
+                .notes
+                .iter()
+                .map(|(_, note)| note.start)
+                .fold(f32::INFINITY, f32::min);
+            let max_end = drag
+                .notes
+                .iter()
+                .map(|(_, note)| note.start + note.len)
+                .fold(0.0, f32::max);
+            for &(i, original) in &drag.notes {
+                let note = &mut region.notes[i];
+                let before = *note;
+                if drag.resize {
+                    note.len = (original.len + beats)
+                        .clamp(MIN_NOTE, (grid.length - original.start).max(MIN_NOTE));
+                } else {
+                    note.start = original.start
+                        + beats.clamp(-min_beat, (grid.length - max_end).max(-min_beat));
+                    note.pitch = (i16::from(original.pitch) + semitones).clamp(0, 127) as u8;
+                }
+                changed |= before != *note;
+            }
+        }
+    }
+    if response.drag_stopped() {
+        dock.drag = None;
+    }
+    changed
+}
+
+fn inline_id(ui: &Ui, i: usize, alias: bool) -> Id {
+    ui.scope_id().with(("aria_inline", i, alias))
+}
+
+fn inline_text(ui: &mut Ui, grid: &Grid<'_>, dock: &mut AriaDock, region: &mut Region) -> bool {
+    let Some(i) = dock.inline else { return false };
+    let note = &mut region.notes[i];
+    let r = grid.note_rect(*note);
+    let width = grid.rect.width().min(342.0);
+    let area = Rect::from_min_size(
+        pos2(
+            r.left().clamp(grid.rect.left(), grid.rect.right() - width),
+            r.top().clamp(
+                grid.rect.top(),
+                (grid.rect.bottom() - 36.0).max(grid.rect.top()),
+            ),
+        ),
+        vec2(width, 36.0),
+    );
+    let mut changed = false;
+    let mut close = false;
+    let ids = [inline_id(ui, i, false), inline_id(ui, i, true)];
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("inline_aria").max_rect(area));
+    child.set_clip_rect(ui.clip_rect().intersect(grid.rect));
+    egui::Frame::new()
+        .fill(theme::CHROME_BG)
+        .stroke(theme::BORDER_STROKE)
+        .corner_radius(4)
+        .inner_margin(5)
+        .show(&mut child, |ui| {
+            ui.horizontal(|ui| {
+                for ((field, label), id) in [
+                    (&mut note.lyric, tr("Lyric")),
+                    (&mut note.phoneme, tr("Phoneme")),
+                ]
+                .into_iter()
+                .zip(ids)
+                {
+                    let mut text = field.as_str().to_owned();
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id(id)
+                            .hint_text(label)
+                            .desired_width(((width - 24.0) * 0.5).max(24.0)),
+                    );
+                    if response.changed() {
+                        *field = crate::lyrics::Lyric::new(&text);
+                        changed = true;
+                    }
+                    close |= (response.has_focus() || response.lost_focus())
+                        && ui.input(|i| {
+                            i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+                        });
+                }
+            });
+        });
+    let outside = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !area.contains(pos))
+    });
+    if close || outside {
+        dock.inline = None;
+    }
+    changed
+}
+
+fn paint_notes(
+    ui: &Ui,
+    grid: &Grid<'_>,
+    dock: &AriaDock,
+    region: &Region,
+    middle_c: crate::project_settings::MiddleCDisplay,
+) {
+    let g = ui.painter_at(grid.rect);
+    for (i, &note) in region.notes.iter().enumerate() {
+        let rect = grid.note_rect(note);
+        if !rect.intersects(grid.rect) {
+            continue;
+        }
+        let selected = dock.selected.contains(&i);
+        let fill = if note.mute {
+            theme::CARD_BG
+        } else if selected {
+            theme::ACCENT_BLUE
+        } else {
+            theme::ACCENT_VIOLET.gamma_multiply(0.60)
+        };
+        g.rect_filled(rect, 3, fill);
+        if selected {
+            g.rect_stroke(rect, 3, Stroke::new(1.0, theme::TEXT), StrokeKind::Inside);
+        }
+        let pitch = crate::aria_voice::midi_name(note.pitch);
+        let octave = match middle_c {
+            crate::project_settings::MiddleCDisplay::C4LogicApple => 0,
+            crate::project_settings::MiddleCDisplay::C3YamahaRoland => 1,
+        };
+        let suffix = (i32::from(note.pitch) / 12 - 1).to_string();
+        let pitch = pitch.strip_suffix(&suffix).map_or_else(
+            || pitch.clone(),
+            |p| format!("{}{}", p, i32::from(note.pitch) / 12 - 1 - octave),
+        );
+        let lyric = note.lyric.as_str();
+        let phoneme = note.phoneme.as_str();
+        let text = match (lyric.is_empty(), phoneme.is_empty()) {
+            (true, true) => pitch,
+            (_, true) => format!("{pitch} \"{lyric}\""),
+            _ => format!("{pitch} \"{lyric}[{phoneme}]\""),
+        };
+        if grid.key_h >= 12.0 && rect.width() > 13.0 {
+            g.with_clip_rect(g.clip_rect().intersect(rect.shrink(1.0)))
+                .text(
+                    rect.left_center() + vec2(4.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(11.0),
+                    theme::TEXT,
+                );
+        }
+        if dock.show_pitch {
+            let Some(data) = region.aria.as_ref().and_then(|part| part.data(&note)) else {
+                continue;
+            };
+            if data.points(Parameter::PitchBend).is_empty()
+                && data.vibrato.length <= 0.0
+                && data.tuning == 0.0
+            {
+                continue;
+            }
+            let visible = rect.intersect(grid.rect);
+            let count = ((visible.width() / 3.0).ceil() as usize).clamp(2, 512);
+            let duration = (grid.seconds(note.start + note.len) - grid.seconds(note.start)) as f32;
+            let points = (0..=count)
+                .map(|j| {
+                    let x = egui::lerp(visible.x_range(), j as f32 / count as f32);
+                    let phase = grid.phase(note, grid.beat(x)).clamp(0.0, 1.0);
+                    pos2(
+                        x,
+                        grid.y(f32::from(note.pitch) + data.cents(phase, duration) / 100.0),
+                    )
+                })
+                .collect();
+            g.add(egui::Shape::line(
+                points,
+                Stroke::new(1.35, theme::ACCENT_CYAN),
+            ));
+        }
+    }
+}
+
+fn expression_lane(
+    ui: &mut Ui,
+    rect: Rect,
+    grid: &Grid<'_>,
+    dock: &mut AriaDock,
+    region: &mut Region,
+) -> bool {
+    let g = ui.painter_at(rect);
+    g.rect_filled(rect, 0, theme::CHROME_BG);
+    let (min, max) = dock.parameter.range();
+    let y = |value: f32| rect.bottom() - ((value - min) / (max - min)) * rect.height();
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with("expression_curve"),
+        Sense::click_and_drag(),
+    );
+    let mut changed = false;
+    if let Some(pos) = response.interact_pointer_pos() {
+        let beat = grid.beat(pos.x);
+        if let Some(i) = region
+            .notes
+            .iter()
+            .rposition(|n| n.start <= beat && beat <= n.start + n.len)
+        {
+            if response.clicked() || response.dragged() {
+                if response.clicked() || response.drag_started() {
+                    dock.select(i, false);
+                }
+                let value = egui::lerp(
+                    min..=max,
+                    ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0),
+                );
+                curve_point(region, i, dock.parameter, grid, pos.x, value);
+                changed = true;
+            } else if response.secondary_clicked() {
+                let phase = grid.phase(region.notes[i], beat);
+                if let Some(data) = aria_track::edit_data(region, i) {
+                    let points = &mut data.curves[dock.parameter as usize];
+                    if let Some((j, _)) = points.iter().enumerate().min_by(|(_, a), (_, b)| {
+                        (a.at - phase).abs().total_cmp(&(b.at - phase).abs())
+                    }) {
+                        points.remove(j);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    g.hline(
+        rect.x_range(),
+        y(dock.parameter.default_value()),
+        Stroke::new(1.0, theme::GRID_LINE),
+    );
+    let Some(part) = &region.aria else {
+        return changed;
+    };
+    for (i, &note) in region.notes.iter().enumerate() {
+        let x0 = grid.x(note.start).max(rect.left());
+        let x1 = grid.x(note.start + note.len).min(rect.right());
+        if x1 <= x0 {
+            continue;
+        }
+        let color = if dock.selected.contains(&i) {
+            theme::ACCENT_BLUE
+        } else {
+            theme::TEXT_MUTED
+        };
+        let base = if dock.parameter == Parameter::Velocity {
+            f32::from(note.vel)
+        } else {
+            part.settings.value(dock.parameter)
+        };
+        if let Some(data) = part.data(&note) {
+            let count = (((x1 - x0) / 5.0).ceil() as usize).clamp(1, 256);
+            let points = (0..=count)
+                .map(|j| {
+                    let x = egui::lerp(x0..=x1, j as f32 / count as f32);
+                    let phase = grid.phase(note, grid.beat(x));
+                    pos2(x, y(data.value(dock.parameter, phase, base)))
+                })
+                .collect();
+            g.add(egui::Shape::line(points, Stroke::new(1.5, color)));
+            let at = grid.seconds(note.start);
+            let end = grid.seconds(note.start + note.len);
+            for p in data.points(dock.parameter) {
+                let x = grid.x(grid.beat_at_seconds(egui::lerp(at..=end, f64::from(p.at))));
+                if (x0..=x1).contains(&x) {
+                    g.circle_filled(pos2(x, y(p.value)), 2.5, color);
+                }
+            }
+        } else {
+            g.hline(
+                x0..=x1,
+                y(dock.parameter.clamp(base)),
+                Stroke::new(1.5, color),
+            );
+        }
+    }
+    changed
+}
+
+fn paint_grid(
+    ui: &Ui,
+    grid: &Grid<'_>,
+    keys: Rect,
+    ruler: Rect,
+    p: &Project,
+    middle_c: crate::project_settings::MiddleCDisplay,
+) {
+    let g = ui.painter_at(grid.rect);
+    let k = ui.painter_at(keys);
+    let r = ui.painter_at(ruler);
+    let hairline = Stroke::new(1.0, theme::GRID_LINE);
+    g.rect_filled(grid.rect, 0, theme::CANVAS_BG);
+    k.rect_filled(keys, 0, theme::CHROME_BG);
+    r.rect_filled(ruler, 0, theme::CARD_BG);
+    for pitch in 0..=127 {
+        let y = grid.y(pitch as f32);
+        if y < grid.rect.top() - grid.key_h || y > grid.rect.bottom() + grid.key_h {
+            continue;
+        }
+        let top = y - grid.key_h * 0.5;
+        let bottom = top + grid.key_h;
+        let black = crate::piano_roll::is_black(pitch);
+        if black {
+            g.rect_filled(
+                Rect::from_x_y_ranges(grid.rect.x_range(), top..=bottom),
+                0,
+                theme::CHROME_BG,
+            );
+        }
+        g.hline(grid.rect.x_range(), bottom, hairline);
+        let right = if black {
+            keys.right() - 12.0
+        } else {
+            keys.right()
+        };
+        k.rect_filled(
+            Rect::from_min_max(pos2(keys.left(), top), pos2(right, bottom - 1.0)),
+            1,
+            if black { theme::CARD_BG } else { theme::BONE2 },
+        );
+        if pitch % 12 == 0 && grid.key_h >= 11.0 {
+            k.text(
+                pos2(keys.right() - 5.0, y),
+                Align2::RIGHT_CENTER,
+                crate::piano_roll::c_label_for(pitch, middle_c),
+                FontId::proportional(10.0),
+                theme::INK,
+            );
+        }
+    }
+    let start = (grid.origin + f64::from(grid.beat(grid.rect.left()))).max(0.0);
+    let end = grid.origin + f64::from(grid.beat(grid.rect.right()));
+    let first_bar = p.beats_to_bar(start).floor();
+    let last_bar = p.beats_to_bar(end).ceil();
+    let label_stride = ((last_bar - first_bar) / f64::from((ruler.width() / 32.0).max(1.0)))
+        .ceil()
+        .max(1.0);
+    let mut bar = (first_bar / label_stride).floor() * label_stride;
+    let step = f64::from(grid.snap).max(0.25);
+    if step as f32 * grid.beat_px >= 8.0 {
+        let mut beat = (start / step).ceil() * step;
+        while beat <= end {
+            let x = grid.x((beat - grid.origin) as f32);
+            g.vline(x, grid.rect.y_range(), hairline);
+            beat += step;
+        }
+    }
+    while bar <= last_bar {
+        let x = grid.x((p.bar_to_beats(bar) - grid.origin) as f32);
+        g.vline(x, grid.rect.y_range(), theme::BORDER_STROKE);
+        r.vline(x, ruler.y_range(), theme::BORDER_STROKE);
+        r.text(
+            pos2(x + 4.0, ruler.center().y),
+            Align2::LEFT_CENTER,
+            format!("{}", bar as u64 + 1),
+            FontId::proportional(11.0),
+            theme::TEXT_MUTED,
+        );
+        bar += label_stride;
+    }
+}
+
+fn paint_timing(
+    ui: &Ui,
+    grid: &Grid<'_>,
+    p: &Project,
+    state: &aria_track::AriaState,
+    target: Target,
+) {
+    let region = &p.tracks[target.0].regions[target.1];
+    let Some(part) = &region.aria else { return };
+    let Some(bank) = state.bank(part.voicebank.as_deref()) else {
+        return;
+    };
+    let g = ui.painter_at(grid.rect);
+    let origin = grid.seconds(0.0);
+    let notes = aria_track::line_of(p, target.0, region, part);
+    for (i, note) in notes.iter().enumerate() {
+        let onset = origin + note.start;
+        let x = grid.x(grid.beat_at_seconds(onset));
+        if x < grid.rect.left() || x > grid.rect.right() + grid.beat_px {
+            continue;
+        }
+        let Some((pre, overlap)) = bank.timing(&notes, i) else {
+            continue;
+        };
+        let y = grid.y(f32::from(note.pitch)) + grid.key_h * 0.35;
+        let pre_x = grid.x(grid.beat_at_seconds(onset - pre));
+        let overlap_x = grid.x(grid.beat_at_seconds(onset - pre + overlap));
+        let col = theme::TEXT_MUTED;
+        g.hline(pre_x..=x, y, Stroke::new(1.0, col));
+        g.vline(pre_x, y - 4.0..=y + 2.0, Stroke::new(1.0, col));
+        g.vline(
+            overlap_x,
+            y - 2.0..=y + 2.0,
+            Stroke::new(1.0, theme::ACCENT_CYAN),
+        );
+    }
+}
+
+fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length: f32) -> bool {
+    let region = &p.tracks[target.0].regions[target.1];
+    let origin = p.region_start_beats(region);
+    let tempo = p.tempo_map();
+    let dock = &mut s.aria_dock;
+    let (area, _) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::hover());
+    let left = area.left() + area.width().min(48.0) * 0.99;
+    let y = area.top() + 22.0;
+    let lane_h = (area.height() * 0.24).clamp(36.0, 92.0);
+    let grid_bottom = (area.bottom() - lane_h - 27.0).max(y + 1.0);
+    let rect = Rect::from_min_max(pos2(left, y), pos2(area.right(), grid_bottom));
+    let keys = Rect::from_min_max(pos2(area.left(), y), pos2(left, grid_bottom));
+    let ruler = Rect::from_min_max(pos2(left, area.top()), pos2(area.right(), y));
+    let lane = Rect::from_min_max(pos2(left, grid_bottom + 27.0), area.right_bottom());
+    let fallback_pitch = || {
+        region.notes.iter().map(|n| f32::from(n.pitch)).sum::<f32>()
+            / region.notes.len().max(1) as f32
+    };
+    let mut center = dock.center_pitch.unwrap_or_else(|| {
+        if region.notes.is_empty() {
+            64.0
+        } else {
+            fallback_pitch()
+        }
+    });
+    let max_scroll = (length * dock.beat_px - rect.width()).max(0.0);
+    let (delta, mods, middle) = ui.input(|i| {
+        (
+            i.smooth_scroll_delta,
+            i.modifiers,
+            if i.pointer.middle_down() {
+                i.pointer.delta()
+            } else {
+                egui::Vec2::ZERO
+            },
+        )
+    });
+    if ui.rect_contains_pointer(rect) {
+        let x = if mods.shift && delta.x == 0.0 {
+            delta.y
+        } else {
+            delta.x
+        };
+        let y = if mods.shift { 0.0 } else { delta.y };
+        if x != 0.0 || middle.x != 0.0 {
+            dock.catch = false;
+            dock.catch_jump = false;
+        }
+        dock.scroll -= x + middle.x;
+        center += (y + middle.y) / dock.key_h;
+    }
+    let position = (p.position_beats - origin) as f32;
+    if (dock.catch_jump || (dock.catch && (p.playing || p.recording)))
+        && (0.0..=length).contains(&position)
+    {
+        dock.scroll =
+            crate::piano_roll::follow_scroll(dock.scroll, rect.width(), position * dock.beat_px);
+    }
+    dock.catch_jump = false;
+    let half_rows = (rect.height() / (2.0 * dock.key_h)).min(64.0);
+    center = center.clamp(half_rows - 0.5, 127.5 - half_rows);
+    dock.center_pitch = Some(center);
+    dock.scroll = dock.scroll.clamp(0.0, max_scroll);
+    let at = origin + f64::from(dock.scroll / dock.beat_px);
+    let grid = Grid {
+        rect,
+        beat_px: dock.beat_px,
+        scroll: dock.scroll,
+        key_h: dock.key_h,
+        top_pitch: center + half_rows,
+        origin,
+        length,
+        snap: tracks_area::snap_step(
+            s.tracks.snap,
+            dock.beat_px,
+            p.bar_len_at(at),
+            p.beat_unit_at(at),
+        ) as f32,
+        tempo: &tempo,
+    };
+    paint_grid(ui, &grid, keys, ruler, p, s.app_settings.display_middle_c);
+    let response = ui
+        .interact(
+            ruler,
+            ui.scope_id().with("aria_ruler"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.drag_started() {
+        tracks_area::begin_playhead_drag(p);
+    }
+    if let Some(pos) = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked() || response.dragged())
+    {
+        let beat = grid.beat(pos.x);
+        let beat = if ui.input(|i| i.modifiers.alt) {
+            beat
+        } else {
+            grid.quantize(beat)
+        };
+        let position = (origin + f64::from(beat)).max(0.0);
+        if response.dragged() {
+            tracks_area::update_playhead_drag(p, position);
+        } else {
+            p.position_beats = position;
+        }
+    }
+    if response.drag_stopped() {
+        tracks_area::end_playhead_drag(p);
+    }
+    let region = &mut p.tracks[target.0].regions[target.1];
+    let mut changed = grid_input(ui, &grid, region, dock);
+    paint_notes(ui, &grid, dock, region, s.app_settings.display_middle_c);
+    changed |= inline_text(ui, &grid, dock, region);
+    let header = Rect::from_min_max(
+        pos2(area.left(), grid_bottom),
+        pos2(area.right(), lane.top()),
+    );
+    ui.painter_at(header)
+        .rect_filled(header, 0, theme::SUB_TOOLBAR_BG);
+    let mut header_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("expression_header")
+            .max_rect(header.shrink2(vec2(6.0, 3.0))),
+    );
+    header_ui.set_clip_rect(ui.clip_rect().intersect(header));
+    header_ui.horizontal(|ui| {
+        ui.strong(tr("Expression Lane"));
+        egui::ComboBox::from_id_salt("expression_parameter")
+            .selected_text(label(dock.parameter))
+            .show_ui(ui, |ui| {
+                for parameter in Parameter::ALL {
+                    ui.selectable_value(&mut dock.parameter, parameter, label(parameter));
+                }
+            });
+        if max_scroll > 0.0 {
+            ui.add(egui::Slider::new(&mut dock.scroll, 0.0..=max_scroll).show_value(false))
+                .on_hover_text(tr("Scroll Horizontally"));
+        }
+    });
+    changed |= expression_lane(ui, lane, &grid, dock, region);
+    if dock.show_timing {
+        paint_timing(ui, &grid, p, &s.aria, target);
+    }
+    let x = grid.x((p.position_beats - origin) as f32);
+    if x >= rect.left() && x <= rect.right() {
+        let stroke = Stroke::new(1.0, theme::TEXT);
+        ui.painter_at(ruler).vline(x, ruler.y_range(), stroke);
+        ui.painter_at(rect).vline(x, rect.y_range(), stroke);
+        ui.painter_at(lane).vline(x, lane.y_range(), stroke);
+    }
+    changed
+}
+
+pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
+    let area = ui.available_rect_before_wrap();
+    let (tab_bar, _) = ui.allocate_exact_size(vec2(area.width(), TAB_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(tab_bar, 0, theme::CHROME_BG);
+    for (i, (label, rect)) in tab_rects(ui, tab_bar).into_iter().enumerate() {
+        if tab(ui, label, rect, i == 2) && i != 2 {
+            s.score_tab = i == 1;
+            s.bottom = Bottom::PianoRoll;
+        }
+    }
+    s.piano_focus = ui.rect_contains_pointer(area);
+    let Some(target) = s.aria_dock.target(p) else {
+        ui.vertical_centered(|ui| {
+            ui.add_space(16.0);
+            ui.label(tr("Select an Aria region to edit its notes."));
+            if p.tracks
+                .get(p.selected_track)
+                .is_some_and(|track| track.kind == TrackKind::Aria)
+                && ui.button(tr("Create Region")).clicked()
+            {
+                aria_track::create_region(p, s);
+            }
+            if ui.button(tr("Import / Setup…")).clicked() {
+                s.aria.open = true;
+            }
+        });
+        return;
+    };
+    let dock = &mut s.aria_dock;
+    let region = &p.tracks[target.0].regions[target.1];
+    let length = p.region_len_beats(region) as f32;
+    let count = region.notes.len();
+    dock.selected.retain(|&i| i < count);
+    dock.focus = dock
+        .focus
+        .filter(|&i| dock.selected.contains(&i))
+        .or_else(|| dock.selected.last().copied());
+    dock.inline = dock.inline.filter(|&i| i < count);
+    if dock
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.notes.iter().any(|(i, _)| *i >= count))
+    {
+        dock.drag = None;
+    }
+    let mut actions = toolbar(ui, dock, &mut s.tracks.snap, (s.can_undo, s.can_redo));
+    if s.piano_focus && !ui.ctx().egui_wants_keyboard_input() {
+        ui.input_mut(|input| {
+            actions.delete |= input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace);
+            actions.select_all |= input.consume_key(egui::Modifiers::COMMAND, egui::Key::A);
+        });
+    }
+    if actions.undo.is_some() {
+        s.undo_cmd = actions.undo;
+        dock.reset_notes();
+    }
+    if actions.select_all {
+        dock.selected = (0..count).collect();
+        dock.focus = dock.selected.first().copied();
+    }
+    let track = &mut p.tracks[target.0];
+    let region = &mut track.regions[target.1];
+    let mut changed = false;
+    if actions.delete && !dock.selected.is_empty() {
+        let mut i = 0;
+        region.notes.retain(|_| {
+            let keep = !dock.selected.contains(&i);
+            i += 1;
+            keep
+        });
+        if let Some(part) = &mut region.aria {
+            part.retain_notes(&region.notes);
+        }
+        dock.reset_notes();
+        changed = true;
+    }
+    changed |= actions.batch && batch_lyrics(region, dock);
+    if actions.vibrato || actions.clear_curve {
+        for &i in &dock.selected {
+            if let Some(data) = aria_track::edit_data(region, i) {
+                if actions.vibrato {
+                    data.vibrato.length = if data.vibrato.length > 0.0 { 0.0 } else { 65.0 };
+                }
+                if actions.clear_curve {
+                    data.curves[dock.parameter as usize].clear();
+                }
+                changed = true;
+            }
+        }
+    }
+    let body = ui.available_rect_before_wrap();
+    let sidebar_w = (body.width() * 0.27)
+        .clamp(186.0, 235.0)
+        .min(body.width() * 0.5);
+    let left = Rect::from_min_max(body.min, pos2(body.left() + sidebar_w, body.bottom()));
+    let right = Rect::from_min_max(pos2(left.right(), body.top()), body.max);
+    ui.painter_at(left).rect_filled(left, 0, theme::CHROME_BG);
+    ui.painter_at(left)
+        .vline(left.right() - 0.5, left.y_range(), theme::BORDER_STROKE);
+    let mut inspector_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("aria_inspector")
+            .max_rect(left.shrink(8.0)),
+    );
+    inspector_ui.set_clip_rect(ui.clip_rect().intersect(left));
+    match inspector(
+        &mut inspector_ui,
+        dock,
+        &s.aria,
+        target,
+        &track.name,
+        region,
+        &mut changed,
+    ) {
+        InspectorAction::Setup => s.aria.open = true,
+        InspectorAction::Bank(path) => aria_track::set_bank(p, target, path),
+        InspectorAction::None => {}
+    }
+    let region = &mut p.tracks[target.0].regions[target.1];
+    let mut editor_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("aria_canvas")
+            .max_rect(right),
+    );
+    editor_ui.set_clip_rect(ui.clip_rect().intersect(right));
+    changed |= note_strip(
+        &mut editor_ui,
+        dock.focus.and_then(|i| region.notes.get_mut(i)),
+        length,
+    );
+    if editor_ui.available_height() >= 100.0 {
+        changed |= canvas(&mut editor_ui, p, s, target, length);
+    }
+    ui.allocate_rect(body, Sense::hover());
+    if changed {
+        p.song_rev += 1;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Note, RegionParams};
 
     #[test]
-    fn a_voicebank_region_renders_off_thread_and_clears_when_notes_are_removed() {
-        let bank = tempfile::tempdir().unwrap();
-        crate::aria_voice::tests::fixture(bank.path());
-        let ctx = egui::Context::default();
-        let mut p = Project::empty();
-        let ti = p.add_track(TrackKind::Aria);
-        p.tracks[ti].regions.push(Region {
-            name: "Verse".into(),
-            start_bar: 1.0,
-            len_bars: 1.0,
-            notes: vec![Note {
-                start: 0.0,
-                len: 1.0,
-                pitch: 60,
-                vel: 90,
-                ..Note::default()
-            }],
-            controls: Vec::new(),
-            folder: None,
-            audio: None,
-            missing: None,
-            params: RegionParams::default(),
-            generated: None,
-            aria: None,
-        });
-        let mut s = UiState::new();
-        s.aria.default_bank = Some(bank.path().into());
-        s.aria.cache_dir = Some(bank.path().join("cache"));
-        let started = Instant::now();
-        while p.tracks[ti].regions[0].audio.is_none() {
-            poll(&ctx, &mut p, &mut s);
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "{:?}",
-                s.status
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!p.tracks[ti].regions[0].is_audio(), "notes remain editable");
-        assert!(crate::engine_sync::song_notes_for_test(&p).is_empty());
-        p.tracks[ti].regions[0].notes.clear();
-        poll(&ctx, &mut p, &mut s);
-        assert!(p.tracks[ti].regions[0].audio.is_none());
+    fn aria_dock_opens_on_track_selection_and_keeps_an_unlinked_region() {
+        let mut project = Project::empty();
+        let vocal = project.add_track(TrackKind::Aria);
+        let midi = project.add_track(TrackKind::Instrument);
+        project.selected_track = vocal;
+        project.position_beats = 4.0;
+        let mut ui = UiState::new();
+        aria_track::create_region(&mut project, &mut ui);
+        assert_eq!(project.tracks[vocal].regions[0].start_bar, 2.0);
+        route(&project, &mut ui);
+        assert!(ui.bottom == Bottom::Aria);
+        assert_eq!(ui.aria_dock.target(&project), Some((vocal, 0)));
+        ui.aria_dock.linked = false;
+        project.selected_track = midi;
+        tracks_area::sync_bottom_editor_to_track(
+            &project,
+            &mut ui.bottom,
+            &mut ui.score_tab,
+            midi,
+            ui.aria_dock.is_pinned(&project),
+        );
+        route(&project, &mut ui);
+        assert!(ui.bottom == Bottom::Aria);
+        assert_eq!(ui.aria_dock.target(&project), Some((vocal, 0)));
+        ui.aria_dock.linked = true;
+        route(&project, &mut ui);
+        assert_eq!(ui.aria_dock.target(&project), None);
     }
 }

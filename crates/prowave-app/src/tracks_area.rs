@@ -2114,6 +2114,7 @@ pub(crate) fn forget_track_indexes(s: &mut UiState) {
     s.tracks.clear_selection();
     s.tracks.track_extra.clear();
     s.piano.selected.clear();
+    s.aria_dock.forget_target();
 }
 
 // ------------------------------------------------------------------ actions
@@ -3058,17 +3059,22 @@ fn stack_band(p: &Project, i: usize) -> Option<(f64, f64)> {
 }
 
 /// Synchronizes the bottom editor panel to match the clicked track's type:
-/// Session Player (Drummer, Keyboard, Bass), Piano Roll, or Step Sequencer.
+/// Session Player (Drummer, Keyboard, Bass), Piano Roll, Step Sequencer, or Aria.
 pub(crate) fn sync_bottom_editor_to_track(
     p: &crate::model::Project,
     bottom: &mut crate::Bottom,
     score_tab: &mut bool,
     ti: usize,
+    aria_pinned: bool,
 ) {
-    if ti >= p.tracks.len() {
+    if ti >= p.tracks.len() || (*bottom == crate::Bottom::Aria && aria_pinned) {
         return;
     }
     let track = &p.tracks[ti];
+    if track.kind == TrackKind::Aria {
+        *bottom = crate::Bottom::Aria;
+        return;
+    }
     let mut has_drummer = track.kind == TrackKind::Drummer;
     let mut has_keyboard = false;
     let mut has_bass = false;
@@ -3639,7 +3645,13 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
         if let Some(pt) = lane_resp.interact_pointer_pos() {
             if let Some(row) = row_at(&rows, pt.y - lanes.top() + scroll_y) {
                 p.selected_track = row;
-                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, row);
+                sync_bottom_editor_to_track(
+                    p,
+                    &mut s.bottom,
+                    &mut s.score_tab,
+                    row,
+                    s.aria_dock.is_pinned(p),
+                );
                 if context_click(&lane_resp) {
                     v.lane_menu = Some((
                         row,
@@ -3836,7 +3848,13 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
             if selects && resp.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
                 v.toggle(ti, ri);
                 p.selected_track = ti;
-                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, ti);
+                sync_bottom_editor_to_track(
+                    p,
+                    &mut s.bottom,
+                    &mut s.score_tab,
+                    ti,
+                    s.aria_dock.is_pinned(p),
+                );
             } else if (selects && resp.clicked())
                 || (resp.drag_started_by(egui::PointerButton::Primary)
                     && !matches!(tool, TrackTool::Marquee | TrackTool::Solo))
@@ -3848,7 +3866,13 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
                     v.make_primary(ti, ri);
                 }
                 p.selected_track = ti;
-                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, ti);
+                sync_bottom_editor_to_track(
+                    p,
+                    &mut s.bottom,
+                    &mut s.score_tab,
+                    ti,
+                    s.aria_dock.is_pinned(p),
+                );
             }
             if resp.double_clicked() {
                 if p.tracks[ti].kind != TrackKind::Audio {
@@ -3862,7 +3886,9 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
                                 | crate::model::Generator::Drummer(_)
                         )
                     );
-                    s.bottom = if is_session {
+                    s.bottom = if p.tracks[ti].kind == TrackKind::Aria {
+                        Bottom::Aria
+                    } else if is_session {
                         Bottom::SessionPlayer
                     } else {
                         Bottom::PianoRoll
@@ -4822,7 +4848,13 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
             let how = crate::track_selection::Click::from_mods(ui.input(|i| i.modifiers));
             crate::track_selection::click(p, v, i, how, v.show_hidden);
             if how == crate::track_selection::Click::Plain {
-                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, i);
+                sync_bottom_editor_to_track(
+                    p,
+                    &mut s.bottom,
+                    &mut s.score_tab,
+                    i,
+                    s.aria_dock.is_pinned(p),
+                );
             }
         }
         let stackable = v.selected_tracks(p).len() >= 2;

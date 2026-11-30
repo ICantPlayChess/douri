@@ -332,6 +332,7 @@ fn commit(
                 vel: n.vel.clamp(1, 127),
                 lyric: crate::lyrics::Lyric::NONE,
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
                 mute: false,
             })
             .collect();

@@ -839,6 +839,7 @@ pub fn generate_session_region(
                         mute: false,
                         lyric: Default::default(),
                         phoneme: crate::lyrics::Lyric::NONE,
+                        aria_id: None,
                     });
 
                     // 808 / Bass Pitch-Slide curve
@@ -878,6 +879,7 @@ pub fn generate_session_region(
                                 mute: false,
                                 lyric: Default::default(),
                                 phoneme: crate::lyrics::Lyric::NONE,
+                                aria_id: None,
                             });
                         }
                     } else {
@@ -893,6 +895,7 @@ pub fn generate_session_region(
                                     mute: false,
                                     lyric: Default::default(),
                                     phoneme: crate::lyrics::Lyric::NONE,
+                                    aria_id: None,
                                 });
                             }
                         }
@@ -908,6 +911,7 @@ pub fn generate_session_region(
                                 mute: false,
                                 lyric: Default::default(),
                                 phoneme: crate::lyrics::Lyric::NONE,
+                                aria_id: None,
                             });
                         } else {
                             for (ni, &pitch) in rh.iter().enumerate() {
@@ -919,6 +923,7 @@ pub fn generate_session_region(
                                     mute: false,
                                     lyric: Default::default(),
                                     phoneme: crate::lyrics::Lyric::NONE,
+                                    aria_id: None,
                                 });
                             }
                         }
@@ -1038,6 +1043,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
             Note {
                 start: 0.0,
@@ -1047,6 +1053,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
             Note {
                 start: 0.0,
@@ -1056,6 +1063,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
             Note {
                 start: 4.0,
@@ -1065,6 +1073,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
             Note {
                 start: 4.0,
@@ -1074,6 +1083,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
             Note {
                 start: 4.0,
@@ -1083,6 +1093,7 @@ mod tests {
                 mute: false,
                 lyric: Default::default(),
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
             },
         ];
         let chords = detect_chords_from_notes(&notes, 2);

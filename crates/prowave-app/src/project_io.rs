@@ -828,6 +828,7 @@ fn folder_from_doc(r: &RegionDoc) -> Option<TakeFolder> {
                     mute: n.mute,
                     lyric: crate::lyrics::Lyric::new(&n.lyric),
                     phoneme: crate::lyrics::Lyric::NONE,
+                    aria_id: None,
                 })
                 .collect(),
             controls: t
@@ -872,6 +873,10 @@ fn aria_to_doc(
         .iter()
         .rposition(|note| !note.phoneme.is_empty())
         .map_or(0, |i| i + 1);
+    let mut note_data: Vec<_> = notes.iter().map(|n| a.data(n).cloned()).collect();
+    while note_data.last().is_some_and(Option::is_none) {
+        note_data.pop();
+    }
     prowave_project::AriaDoc {
         lyrics: a.legacy_lyrics.clone(),
         voicebank: a.voicebank.clone(),
@@ -879,6 +884,9 @@ fn aria_to_doc(
             .iter()
             .map(|note| note.phoneme.as_str().to_owned())
             .collect(),
+        settings: a.settings.clone(),
+        note_data,
+        source_tempos: a.source_tempos.clone(),
     }
 }
 
@@ -890,7 +898,9 @@ fn aria_from_doc(d: &prowave_project::AriaDoc) -> crate::aria_voice::AriaPart {
             .take(crate::aria_voice::MAX_LYRIC_CHARS)
             .collect(),
         voicebank: d.voicebank.clone(),
-        rendered: None,
+        settings: d.settings.clone(),
+        source_tempos: d.source_tempos.clone(),
+        ..Default::default()
     }
 }
 
@@ -950,6 +960,7 @@ pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Pro
                 }
             };
             let folder = folder_from_doc(r);
+            let mut aria = r.aria.as_ref().map(aria_from_doc);
             let mut region = Region {
                 name: r.name.clone(),
                 start_bar: finite_in(r.start_bar, 1.0, MAX_BARS, 1.0),
@@ -970,6 +981,15 @@ pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Pro
                             .as_ref()
                             .and_then(|a| a.phonemes.get(i))
                             .map_or(crate::lyrics::Lyric::NONE, |s| crate::lyrics::Lyric::new(s)),
+                        aria_id: r
+                            .aria
+                            .as_ref()
+                            .and_then(|a| a.note_data.get(i))
+                            .and_then(|d| d.clone())
+                            .and_then(|mut data| {
+                                data.normalize();
+                                Some(aria.as_mut()?.insert_data(std::sync::Arc::new(data)))
+                            }),
                     })
                     .collect(),
                 controls: r
@@ -983,7 +1003,7 @@ pub fn from_doc(doc: &ProjectDoc, media_dir: &Path, ctx: &egui::Context) -> (Pro
                     .collect(),
                 folder: None,
                 generated: generated_from_doc(r),
-                aria: r.aria.as_ref().map(aria_from_doc),
+                aria,
                 audio,
                 missing,
                 params: RegionParams {
@@ -1962,34 +1982,37 @@ pub(crate) mod tests {
     #[test]
     fn aria_round_trips_voicebank_note_lyrics_and_aliases_without_cached_sound() {
         use crate::aria_voice::AriaPart;
-        use crate::model::{Note, Region, RegionParams};
+        use crate::model::{Note, Region};
+        use prowave_project::aria::{NoteData, Parameter, Phonemizer, Tempo};
         let mut p = Project::empty();
         let ti = p.add_track(TrackKind::Aria);
-        p.tracks[ti].regions.push(Region {
-            name: "Verse".into(),
-            start_bar: 2.0,
-            len_bars: 2.0,
-            notes: vec![Note {
-                start: 0.0,
-                len: 1.0,
-                pitch: 60,
-                vel: 90,
-                lyric: crate::lyrics::Lyric::new("word"),
-                phoneme: crate::lyrics::Lyric::new("あ"),
-                ..Note::default()
+        let mut part = AriaPart {
+            voicebank: Some("Voicebanks/Singer".into()),
+            rendered: Some(77),
+            source_tempos: vec![Tempo {
+                beat: 0.0,
+                bpm: 104.0,
             }],
-            controls: Vec::new(),
-            folder: None,
-            audio: None,
-            missing: None,
-            params: RegionParams::default(),
-            generated: None,
-            aria: Some(AriaPart {
-                voicebank: Some("Voicebanks/Singer".into()),
-                rendered: Some(77),
-                ..Default::default()
-            }),
+            ..Default::default()
+        };
+        part.settings.voice_color = "Soft".into();
+        part.settings.phonemizer = Phonemizer::JaCvvc;
+        let mut data = NoteData::default();
+        data.put_point(Parameter::PitchBend, 0.5, 28.0);
+        data.vibrato.length = 65.0;
+        let id = part.insert_data(std::sync::Arc::new(data.clone()));
+        let mut region = Region::new_midi("Verse", 2.0, 2.0);
+        region.notes.push(Note {
+            len: 1.0,
+            pitch: 60,
+            vel: 90,
+            lyric: crate::lyrics::Lyric::new("word"),
+            phoneme: crate::lyrics::Lyric::new("あ"),
+            aria_id: Some(id),
+            ..Note::default()
         });
+        region.aria = Some(part);
+        p.tracks[ti].regions.push(region);
         let (doc, _) = to_doc(&p);
         assert_eq!(doc.tracks[ti].kind, prowave_project::TrackKindDoc::Aria);
         assert_eq!(
@@ -2008,6 +2031,10 @@ pub(crate) mod tests {
         assert_eq!(r.notes.len(), 1);
         assert_eq!(r.notes[0].lyric.as_str(), "word");
         assert_eq!(r.notes[0].phoneme.as_str(), "あ");
+        assert_eq!(a.settings.phonemizer, Phonemizer::JaCvvc);
+        assert_eq!(a.settings.voice_color, "Soft");
+        assert_eq!(a.source_tempos[0].bpm, 104.0);
+        assert_eq!(a.data(&r.notes[0]), Some(&data));
     }
 
     #[test]
@@ -2915,6 +2942,7 @@ pub(crate) mod tests {
             mute: false,
             lyric: crate::lyrics::Lyric::default(),
             phoneme: crate::lyrics::Lyric::NONE,
+            aria_id: None,
         };
         let pedal = |val: u8| Control {
             start: 0.0,

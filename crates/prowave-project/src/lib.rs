@@ -207,7 +207,9 @@ impl Default for RegionDoc {
     }
 }
 
-/// The voicebank and note text used to rebuild an Aria region's audio on load.
+pub mod aria;
+
+/// The vocal setup and note data used to rebuild an Aria region's audio on load.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct AriaDoc {
@@ -216,6 +218,10 @@ pub struct AriaDoc {
     pub voicebank: Option<std::path::PathBuf>,
     /// Explicit aliases in the corresponding region's saved note order.
     pub phonemes: Vec<String>,
+    pub settings: aria::Settings,
+    /// Note-local expression and pitch data in the corresponding saved note order.
+    pub note_data: Vec<Option<aria::NoteData>>,
+    pub source_tempos: Vec<aria::Tempo>,
 }
 
 /// The Flex edit of an audio region.

@@ -9,6 +9,8 @@ static ALLOC_GUARD: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisab
 mod aaf;
 mod apple_loops;
 mod aria_editor;
+mod aria_import;
+mod aria_track;
 mod aria_voice;
 pub mod arrange_nav;
 mod arrange_select;
@@ -187,6 +189,7 @@ use model::Project;
 pub enum Bottom {
     Mixer,
     PianoRoll,
+    Aria,
     /// The Pitch Editor (Melodyne/Logic Flex Pitch note editor for audio regions).
     PitchEditor,
     /// Macro Controls 8-knob Moog-style control surface and inline EQ.
@@ -311,7 +314,8 @@ pub struct UiState {
     pub score_heard: Option<(u8, f64)>,
     /// Flex Time and Flex Pitch work running in the background.
     pub flex: flex_edit::FlexState,
-    pub aria: aria_editor::AriaState,
+    pub aria: aria_track::AriaState,
+    pub aria_dock: aria_editor::AriaDock,
     /// The audio Groove Track's hits being read.
     pub groove: groove::GrooveState,
     /// File > Import > MIDI File… or Export > Selection as MIDI File…, run after the menus.
@@ -564,7 +568,8 @@ impl UiState {
             score_heard: None,
             flex: flex_edit::FlexState::default(),
             pitch_ed: pitch_editor::PitchView::default(),
-            aria: aria_editor::AriaState::default(),
+            aria: aria_track::AriaState::default(),
+            aria_dock: aria_editor::AriaDock::default(),
             groove: groove::GrooveState::default(),
             midi_cmd: None,
             export_xml_cmd: false,
@@ -653,6 +658,7 @@ impl UiState {
         self.group_watch.reset();
         self.inspector = inspector::InspectorView::default();
         self.piano = piano_roll::PianoView::default();
+        self.aria_dock = aria_editor::AriaDock::default();
         self.piano_focus = false;
         self.audition.clear();
     }
@@ -1402,6 +1408,7 @@ mod file_name_tests {
                     mute: false,
                     lyric: crate::lyrics::Lyric::default(),
                     phoneme: crate::lyrics::Lyric::NONE,
+                    aria_id: None,
                 }],
                 controls: Vec::new(),
                 folder: None,
@@ -1849,7 +1856,7 @@ impl eframe::App for App {
         tracks_area::poll_normalize(&ctx, &mut self.project, &mut self.ui);
         smart_tempo::poll(&ctx, &mut self.project, &mut self.ui);
         flex_edit::poll(&ctx, &mut self.project, &mut self.ui);
-        aria_editor::poll(&ctx, &mut self.project, &mut self.ui);
+        aria_track::poll(&ctx, &mut self.project, &mut self.ui);
         groove::poll(&ctx, &mut self.project, &mut self.ui);
         if !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -1879,7 +1886,7 @@ impl eframe::App for App {
         let over_headers = drop_pos
             .is_some_and(|pos| self.ui.tracks_headers_rect.is_some_and(|r| r.contains(pos)));
         for path in dropped {
-            if aria_editor::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
+            if aria_track::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
                 continue;
             }
             let is_proj = is_project_path(path.as_os_str());
@@ -2082,6 +2089,7 @@ impl eframe::App for App {
                 .show(ui, |ui| event_list::show(ui, p, s));
         }
 
+        aria_editor::route(p, s);
         if matches!(
             s.bottom,
             Bottom::PianoRoll | Bottom::PitchEditor | Bottom::SessionPlayer
@@ -2141,6 +2149,7 @@ impl eframe::App for App {
             || matches!(
                 s.bottom,
                 Bottom::PianoRoll
+                    | Bottom::Aria
                     | Bottom::PitchEditor
                     | Bottom::MacroControls
                     | Bottom::SessionPlayer
@@ -2159,6 +2168,8 @@ impl eframe::App for App {
                 mixer::min_panel_height(p, &s.mixer).clamp(180.0, room * 0.9)
             } else if s.bottom == Bottom::MacroControls {
                 200.0
+            } else if s.bottom == Bottom::Aria {
+                (room * 0.45).clamp(250.0, 375.0)
             } else if s.bottom == Bottom::SessionPlayer {
                 if session_active {
                     420.0
@@ -2176,6 +2187,7 @@ impl eframe::App for App {
             let panel_id = match s.bottom {
                 Bottom::Mixer => "bottom_mixer",
                 Bottom::PianoRoll => "bottom_piano_roll",
+                Bottom::Aria => "bottom_aria",
                 Bottom::PitchEditor => "bottom_pitch_editor",
                 Bottom::MacroControls => "bottom_macro_controls",
                 Bottom::SessionPlayer => "bottom_session_player",
@@ -2192,6 +2204,7 @@ impl eframe::App for App {
                     .max_size(max_h)
                     .default_size(match s.bottom {
                         Bottom::MacroControls => 260.0,
+                        Bottom::Aria => (room * 0.57).clamp(350.0, 510.0),
                         Bottom::SessionPlayer => {
                             if session_active {
                                 460.0
@@ -2205,7 +2218,12 @@ impl eframe::App for App {
             };
             panel.show(ui, |ui| match s.bottom {
                 Bottom::Mixer => mixer::show(ui, p, s, &meters),
-                Bottom::PianoRoll => piano_roll::show(ui, p, s),
+                Bottom::PianoRoll => {
+                    let area = ui.available_rect_before_wrap();
+                    piano_roll::show(ui, p, s);
+                    aria_editor::tab_from_piano(ui, area, s);
+                }
+                Bottom::Aria => aria_editor::show(ui, p, s),
                 Bottom::PitchEditor => pitch_editor::show(ui, p, s),
                 Bottom::MacroControls => macro_controls::show(ui, p, s, false),
                 Bottom::SessionPlayer => session_player_ui::show(ui, p, s),
@@ -2346,7 +2364,7 @@ impl eframe::App for App {
         user_loops::show_add_modal(&ctx, &mut s.add_loop_modal, &mut s.user_loops);
         lantern::show(&ctx, p, &mut s.lantern, self.midi_out.as_ref());
         capstone_ui::frame(&mut s.capstone, p, &ctx);
-        aria_editor::show(&ctx, p, s);
+        aria_track::show(&ctx, p, s);
         hosted_plugins::idle();
         automation::show(&ctx, p, s);
         undo_history::show(&ctx, p, s, &mut self.history);
@@ -3889,6 +3907,26 @@ fn main() -> eframe::Result {
             let has_project_arg = args.iter().any(|a| is_project(a));
             if let Some(file) = args.iter().find(|a| is_project(a)) {
                 app.open(std::path::Path::new(file), &cc.egui_ctx);
+            }
+            if measuring && matches!(scene.as_str(), "aria-dock" | "aria-setup") {
+                if let Some(ti) = app
+                    .project
+                    .tracks
+                    .iter()
+                    .position(|t| t.kind == model::TrackKind::Aria)
+                {
+                    app.project.selected_track = ti;
+                    app.ui.show_library = false;
+                    app.ui.show_inspector = false;
+                    app.ui.bottom = Bottom::Aria;
+                    app.ui.aria.open = scene == "aria-setup";
+                    aria_editor::route(&app.project, &mut app.ui);
+                    if let Some((t, r)) = app.ui.aria_dock.target(&app.project) {
+                        if !app.project.tracks[t].regions[r].notes.is_empty() {
+                            app.ui.aria_dock.select(0, false);
+                        }
+                    }
+                }
             }
             if scene == "workspace" || scene == "tracks-and-mixer" {
                 app.ui.show_library = true;

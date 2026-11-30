@@ -50,6 +50,8 @@ pub struct Note {
     pub lyric: crate::lyrics::Lyric,
     /// Explicit voicebank alias, carried with the note through edits.
     pub phoneme: crate::lyrics::Lyric,
+    /// Key into the region's Aria note data; ordinary MIDI notes have no key.
+    pub aria_id: Option<std::num::NonZeroU32>,
 }
 
 /// One pass of a cycle recording.
@@ -1968,6 +1970,7 @@ impl Project {
                 region.audio = None;
                 if let Some(part) = &mut region.aria {
                     part.rendered = None;
+                    part.retain_notes(&region.notes);
                 }
             }
         } else if let Some(a) = &r.audio {
@@ -2051,8 +2054,14 @@ impl Project {
         if !order.iter().all(|&r| plain(&t.regions[r])) {
             return None;
         }
-        let audio = t.regions[order[0]].audio.is_some();
-        if order.iter().any(|&r| t.regions[r].audio.is_some() != audio) {
+        let first = &t.regions[order[0]];
+        let audio = first.is_audio();
+        let voice = first.aria.as_ref().map(|a| (&a.voicebank, &a.settings));
+        if order.iter().any(|&r| {
+            let region = &t.regions[r];
+            region.is_audio() != audio
+                || region.aria.as_ref().map(|a| (&a.voicebank, &a.settings)) != voice
+        }) {
             return None;
         }
         if audio {
@@ -2090,20 +2099,35 @@ impl Project {
             .map(|&r| self.region_end_beats(&regions[r]))
             .fold(f64::MIN, f64::max);
         let mut joined = first.clone();
-        if first.audio.is_some() {
+        if first.is_audio() {
             if let Some(&last) = order.last() {
                 joined.params.fade_out = regions[last].params.fade_out;
             }
         } else {
             joined.notes.clear();
             joined.controls.clear();
+            if let Some(part) = &mut joined.aria {
+                joined.audio = None;
+                part.rendered = None;
+                part.note_data.clear();
+            }
             for &r in &order {
                 let reg = &regions[r];
                 let shift = (self.region_start_beats(reg) - base) as f32;
-                joined.notes.extend(reg.notes.iter().map(|n| Note {
-                    start: n.start + shift,
-                    ..*n
-                }));
+                for note in &reg.notes {
+                    let mut note = Note {
+                        start: note.start + shift,
+                        ..*note
+                    };
+                    if let Some(target) = &mut joined.aria {
+                        let data = reg
+                            .aria
+                            .as_ref()
+                            .and_then(|part| part.note_data.get(&note.aria_id?));
+                        note.aria_id = data.map(|data| target.insert_data(data.clone()));
+                    }
+                    joined.notes.push(note);
+                }
                 joined.controls.extend(reg.controls.iter().map(|c| Control {
                     start: c.start + shift,
                     ..*c

@@ -971,6 +971,7 @@ mod tests {
             notes: vec![Note {
                 lyric: crate::lyrics::Lyric::NONE,
                 phoneme: crate::lyrics::Lyric::NONE,
+                aria_id: None,
                 mute: false,
                 start: 0.0,
                 len: 1.0,

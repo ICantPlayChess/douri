@@ -1478,7 +1478,7 @@ pub fn control_bar(
     let mixer_on = s.show_mixer && s.bottom == Bottom::Mixer;
     let editors_on = matches!(
         s.bottom,
-        Bottom::PianoRoll | Bottom::PitchEditor | Bottom::SessionPlayer
+        Bottom::PianoRoll | Bottom::Aria | Bottom::PitchEditor | Bottom::SessionPlayer
     );
     let mid = [
         (icon_smart_controls as IconFn, macro_on),

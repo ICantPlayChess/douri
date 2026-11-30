@@ -230,6 +230,7 @@ fn dispatch(
             let bottom = match s.bottom {
                 crate::Bottom::Mixer => "mixer",
                 crate::Bottom::PianoRoll => "piano_roll",
+                crate::Bottom::Aria => "aria",
                 crate::Bottom::PitchEditor => "pitch_editor",
                 crate::Bottom::MacroControls => "macro_controls",
                 crate::Bottom::SessionPlayer => "session_player",

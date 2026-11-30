@@ -3,24 +3,24 @@
 //! The voicebank formats and render snapshots follow OpenUtau (MIT License;
 //! Copyright (c) 2014 StAkira / OpenUtau contributors).
 //!
-//! Notes use the selected resampler CLI or a pitch-adjusted sample preview. Note expressions
-//! and `oto.ini` overlap are available to future renderers; native PSOLA and timing-based
-//! phrase stitching are not implemented.
-use prowave_engine::AudioFile;
-use std::collections::BTreeMap;
+//! Workers resolve aliases, resample each phoneme, and stitch the phrase for playback.
+use prowave_project::aria::{NoteData, Parameter, Phonemizer, Settings, Tempo};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+
+#[path = "aria_phoneme.rs"]
+mod phoneme;
+#[path = "aria_render.rs"]
+mod worker;
 
 pub const RATE: u32 = 48_000;
 pub const MAX_LYRIC_CHARS: usize = 20_000;
-const MAX_PHRASE_SECONDS: f64 = 120.0;
-const MAX_SAMPLE_SECONDS: f64 = 30.0;
 const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,6 +28,35 @@ pub struct AriaPart {
     pub voicebank: Option<PathBuf>,
     pub legacy_lyrics: String,
     pub rendered: Option<u64>,
+    pub settings: Settings,
+    pub source_tempos: Vec<Tempo>,
+    pub note_data: BTreeMap<NonZeroU32, Arc<NoteData>>,
+}
+
+impl AriaPart {
+    pub fn insert_data(&mut self, data: Arc<NoteData>) -> NonZeroU32 {
+        let next = self
+            .note_data
+            .last_key_value()
+            .and_then(|(id, _)| id.checked_add(1))
+            .unwrap_or_else(|| {
+                (1..=u32::MAX)
+                    .filter_map(NonZeroU32::new)
+                    .find(|id| !self.note_data.contains_key(id))
+                    .expect("Aria note data indices fit in 32 bits")
+            });
+        self.note_data.insert(next, data);
+        next
+    }
+
+    pub fn data(&self, note: &crate::model::Note) -> Option<&NoteData> {
+        self.note_data.get(&note.aria_id?).map(Arc::as_ref)
+    }
+
+    pub fn retain_notes(&mut self, notes: &[crate::model::Note]) {
+        let ids: BTreeSet<_> = notes.iter().filter_map(|n| n.aria_id).collect();
+        self.note_data.retain(|id, _| ids.contains(id));
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -39,24 +68,80 @@ pub struct AriaNote {
     pub lyric: String,
     pub phoneme: String,
     pub voice_color: Option<String>,
-    pub expressions: NoteExpressions,
+    pub expression_defaults: [Option<f32>; 4],
+    pub data: Option<Arc<NoteData>>,
+    pub phonemizer: Phonemizer,
+    pub tempo: f32,
 }
 
-/// Optional EXP, AIR, CHA and ATK overrides passed to a phrase renderer.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoteExpressions {
-    pub exp: Option<f32>,
-    pub air: Option<f32>,
-    pub cha: Option<f32>,
-    pub atk: Option<f32>,
-}
-
-impl NoteExpressions {
-    fn hash_into(self, hash: &mut impl Hasher) {
-        [self.exp, self.air, self.cha, self.atk]
-            .map(|value| value.map(f32::to_bits))
-            .hash(hash);
+impl AriaNote {
+    fn value(&self, parameter: Parameter, progress: f32) -> f32 {
+        let base = if parameter == Parameter::Velocity {
+            f32::from(self.velocity)
+        } else {
+            parameter
+                .expression_index()
+                .and_then(|i| self.expression_defaults[i])
+                .unwrap_or_else(|| parameter.default_value())
+        };
+        self.data.as_ref().map_or_else(
+            || parameter.clamp(base),
+            |d| d.value(parameter, progress, base),
+        )
     }
+
+    fn has_curve(&self, parameter: Parameter) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|d| !d.points(parameter).is_empty())
+    }
+
+    fn cents(&self, progress: f32) -> f32 {
+        self.data
+            .as_ref()
+            .map_or(0.0, |d| d.cents(progress, self.duration as f32))
+    }
+
+    fn vibrato_gain(&self, progress: f32) -> f32 {
+        self.data
+            .as_ref()
+            .map_or(1.0, |d| d.vibrato.gain(progress, self.duration as f32))
+    }
+
+    fn consonant_velocity(&self) -> f32 {
+        self.data
+            .as_ref()
+            .and_then(|d| d.consonant_velocity)
+            .unwrap_or_else(|| self.value(Parameter::Velocity, 0.0))
+            .clamp(0.0, 200.0)
+    }
+
+    fn tempo(&self) -> f32 {
+        if (1.0..=1000.0).contains(&self.tempo) {
+            self.tempo
+        } else {
+            120.0
+        }
+    }
+
+    fn modulation(&self) -> f32 {
+        self.data
+            .as_ref()
+            .and_then(|d| d.modulation)
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0)
+    }
+}
+
+pub fn midi_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    format!(
+        "{}{}",
+        NAMES[usize::from(pitch % 12)],
+        i16::from(pitch / 12) - 1
+    )
 }
 
 #[derive(Clone, Debug, Default)]
@@ -113,6 +198,7 @@ struct CharacterConfig {
     name: Option<String>,
     author: Option<String>,
     image: Option<String>,
+    portrait: Option<String>,
     text_file_encoding: Option<String>,
     subbanks: Option<Vec<VoiceColor>>,
 }
@@ -124,6 +210,7 @@ pub struct Voicebank {
     pub image: Option<PathBuf>,
     subbanks: Vec<VoiceColor>,
     aliases: BTreeMap<String, OtoEntry>,
+    arpasing: BTreeMap<String, Vec<String>>,
     revision: u64,
 }
 
@@ -157,6 +244,7 @@ impl Voicebank {
             image: None,
             subbanks: config.subbanks.unwrap_or_default(),
             aliases: BTreeMap::new(),
+            arpasing: phoneme::dictionary(&root)?,
             revision: 0,
         };
         let character = root.join("character.txt");
@@ -182,7 +270,7 @@ impl Voicebank {
         if let Some(author) = config.author {
             bank.author = author;
         }
-        if let Some(image) = config.image {
+        if let Some(image) = config.portrait.or(config.image) {
             bank.image = relative_asset(&image).map(|p| root.join(p));
         }
 
@@ -192,6 +280,8 @@ impl Voicebank {
         let mut hash = DefaultHasher::new();
         root.hash(&mut hash);
         yaml_text.hash(&mut hash);
+        bank.arpasing.hash(&mut hash);
+        Self::load_prefix_maps(&root, encoding, &mut bank.subbanks, &mut hash)?;
         for ini in files {
             let bytes = read_metadata(&ini)?;
             let declared = oto_charset(&ini, &bytes)?;
@@ -228,27 +318,98 @@ impl Voicebank {
         self.aliases.keys().map(String::as_str)
     }
 
+    pub fn colors(&self) -> BTreeSet<&str> {
+        self.subbanks
+            .iter()
+            .filter_map(|b| b.color.as_deref())
+            .filter(|name| !name.is_empty())
+            .collect()
+    }
+
+    pub fn timing(&self, line: &[AriaNote], index: usize) -> Option<(f64, f64)> {
+        let note = line.get(index)?;
+        let (oto, _) = phoneme::resolve(self, line, index)
+            .ok()?
+            .into_iter()
+            .next()?;
+        let scale = 2.0_f64.powf(1.0 - f64::from(note.consonant_velocity()) / 100.0) * 0.001;
+        Some((oto.preutterance * scale, oto.overlap * scale))
+    }
+
+    #[cfg(test)]
     fn oto_for(&self, note: &AriaNote) -> Result<&OtoEntry, String> {
-        let explicit = note.phoneme.trim();
-        let alias = note.lyric.trim();
-        if !explicit.is_empty() {
-            return self
-                .aliases
-                .get(explicit)
-                .or_else(|| self.mapped_oto(explicit, note))
-                .ok_or_else(|| format!("unknown phoneme alias: {explicit}"));
+        phoneme::resolve(self, std::slice::from_ref(note), 0)?
+            .into_iter()
+            .next()
+            .map(|(oto, _)| oto)
+            .ok_or_else(|| "unknown phoneme alias".into())
+    }
+
+    fn load_prefix_maps(
+        root: &Path,
+        encoding: Option<&'static encoding_rs::Encoding>,
+        subbanks: &mut Vec<VoiceColor>,
+        hash: &mut impl Hasher,
+    ) -> Result<(), String> {
+        let mut files = vec![(root.join("prefix.map"), None)];
+        let colors = root.join("prefix");
+        match fs::symlink_metadata(&colors) {
+            Ok(meta) if meta.is_dir() => {
+                for entry in
+                    fs::read_dir(&colors).map_err(|e| format!("{}: {e}", colors.display()))?
+                {
+                    let path = entry
+                        .map_err(|e| format!("{}: {e}", colors.display()))?
+                        .path();
+                    if path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("map"))
+                    {
+                        let color = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                        files.push((path, color));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", colors.display())),
+            Ok(_) => {}
         }
-        if alias.is_empty() {
-            return self
-                .mapped_oto("a", note)
-                .or_else(|| self.mapped_oto("あ", note))
-                .ok_or_else(|| "set a phoneme alias for the note".to_owned());
+        files.sort();
+        for (path, color) in files {
+            let Some(bytes) = read_optional_metadata(&path)? else {
+                continue;
+            };
+            let text = decode_text(&path, &bytes, encoding)?;
+            text.hash(hash);
+            color.hash(hash);
+            for (line_no, line) in text.lines().enumerate() {
+                if line.trim().is_empty() || line.trim_start().starts_with(['#', ';']) {
+                    continue;
+                }
+                let mut columns = line.splitn(3, '\t');
+                let pitch = columns.next().and_then(midi_tone);
+                let (Some(pitch), Some(prefix), Some(suffix)) =
+                    (pitch, columns.next(), columns.next())
+                else {
+                    tracing::warn!("{}:{}: invalid prefix.map row", path.display(), line_no + 1);
+                    continue;
+                };
+                subbanks.push(VoiceColor {
+                    color: color.clone(),
+                    prefix: Some(prefix.to_owned()),
+                    suffix: Some(format!("{}{suffix}", color.as_deref().unwrap_or_default())),
+                    tone_ranges: std::iter::once(pitch..=pitch).collect(),
+                });
+            }
         }
-        self.mapped_oto(alias, note)
-            .ok_or_else(|| format!("unknown phoneme alias: {alias}"))
+        Ok(())
     }
 
     fn mapped_oto(&self, alias: &str, note: &AriaNote) -> Option<&OtoEntry> {
+        self.mapped_oto_aliases(&[alias], note)
+    }
+
+    fn mapped_oto_aliases(&self, aliases: &[&str], note: &AriaNote) -> Option<&OtoEntry> {
         let lookup = |color| {
             self.subbanks
                 .iter()
@@ -256,14 +417,16 @@ impl Voicebank {
                 .find_map(|bank| {
                     let prefix = bank.prefix.as_deref().unwrap_or_default();
                     let suffix = bank.suffix.as_deref().unwrap_or_default();
-                    self.aliases.get(&format!("{prefix}{alias}{suffix}"))
+                    aliases
+                        .iter()
+                        .find_map(|alias| self.aliases.get(&format!("{prefix}{alias}{suffix}")))
                 })
         };
         note.voice_color
             .as_deref()
             .and_then(lookup)
             .or_else(|| lookup(""))
-            .or_else(|| self.aliases.get(alias))
+            .or_else(|| aliases.iter().find_map(|&alias| self.aliases.get(alias)))
     }
 }
 
@@ -276,7 +439,7 @@ fn read_optional_metadata(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn read_metadata(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_metadata(path: &Path) -> Result<Vec<u8>, String> {
     let err = |e: io::Error| format!("{}: {e}", path.display());
     let mut bytes = Vec::new();
     fs::File::open(path)
@@ -312,7 +475,7 @@ fn oto_charset(
         .transpose()
 }
 
-fn decode_text(
+pub(crate) fn decode_text(
     path: &Path,
     bytes: &[u8],
     encoding: Option<&'static encoding_rs::Encoding>,
@@ -475,13 +638,13 @@ impl AriaRenderJob {
     }
 
     pub fn render(&self) -> Result<Vec<f32>, String> {
-        render(&self.bank, &self.resampler, &self.notes)
+        worker::render(&self.bank, &self.resampler, &self.notes)
     }
 }
 
 fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -> u64 {
     let mut hash = DefaultHasher::new();
-    (2_u32, bank.revision, &resampler.executable).hash(&mut hash);
+    (3_u32, bank.revision, &resampler.executable).hash(&mut hash);
     if resampler.executable.is_some() {
         resampler.flags.hash(&mut hash);
     }
@@ -494,212 +657,45 @@ fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -> u6
             &note.lyric,
             &note.phoneme,
             &note.voice_color,
+            note.phonemizer,
+            note.tempo.to_bits(),
+            note.expression_defaults.map(|v| v.map(f32::to_bits)),
         )
             .hash(&mut hash);
-        note.expressions.hash_into(&mut hash);
+        if let Some(data) = &note.data {
+            data.expressions
+                .map(|v| v.map(f32::to_bits))
+                .hash(&mut hash);
+            data.consonant_velocity.map(f32::to_bits).hash(&mut hash);
+            data.modulation.map(f32::to_bits).hash(&mut hash);
+            data.tuning.to_bits().hash(&mut hash);
+            let v = data.vibrato;
+            [
+                v.length,
+                v.period,
+                v.depth,
+                v.fade_in,
+                v.fade_out,
+                v.phase,
+                v.drift,
+                v.volume_link,
+            ]
+            .map(f32::to_bits)
+            .hash(&mut hash);
+            for points in &data.curves {
+                points.len().hash(&mut hash);
+                for p in points {
+                    (p.at.to_bits(), p.value.to_bits(), p.shape).hash(&mut hash);
+                }
+            }
+        }
     }
     hash.finish()
 }
 
-fn render(bank: &Voicebank, config: &Resampler, line: &[AriaNote]) -> Result<Vec<f32>, String> {
-    if line.iter().any(|n| {
-        !n.start.is_finite() || n.start < 0.0 || !n.duration.is_finite() || n.duration <= 0.0
-    }) {
-        return Err("invalid note timing in phrase".into());
-    }
-    let end = line
-        .iter()
-        .map(|n| n.start + n.duration)
-        .fold(0.0, f64::max);
-    if !(0.0 < end && end <= MAX_PHRASE_SECONDS) {
-        return Err(format!(
-            "render a phrase of at most {MAX_PHRASE_SECONDS} seconds"
-        ));
-    }
-    let source = line
-        .iter()
-        .enumerate()
-        .map(|(i, note)| {
-            bank.oto_for(note)
-                .map(|oto| (note, oto))
-                .map_err(|e| format!("note {}: {e}", i + 1))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut stereo = vec![0.0; (end * f64::from(RATE)).ceil() as usize * 2];
-    let scratch = if config.executable.is_some() {
-        Some(tempfile::tempdir().map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
-    for (i, (note, oto)) in source.into_iter().enumerate() {
-        let (mono, rate, step, loop_from) = match (&config.executable, &scratch) {
-            (Some(exe), Some(dir)) => {
-                let out = dir.path().join(format!("{i}.wav"));
-                run_resampler(exe, &config.flags, oto, note, &out)?;
-                let (mono, rate) = read_mono(&out, note.duration + 1.0)?;
-                fs::remove_file(out).map_err(|e| e.to_string())?;
-                (mono, rate, 1.0, None)
-            }
-            _ => {
-                let (mono, rate) = read_mono(&oto.wav, MAX_SAMPLE_SECONDS)?;
-                let (mono, step, loop_from) = preview(mono, rate, oto, note.pitch)?;
-                (mono, rate, step, Some(loop_from))
-            }
-        };
-        let start = (note.start * f64::from(RATE)).round() as usize;
-        let len = (note.duration * f64::from(RATE)).round() as usize;
-        let end = (start + len).min(stereo.len() / 2);
-        let advance = step * f64::from(rate) / f64::from(RATE);
-        let gain = f32::from(note.velocity) / 127.0;
-        for (k, frame) in stereo[start * 2..end * 2].chunks_exact_mut(2).enumerate() {
-            let x = at_sample(&mono, k as f64 * advance, loop_from);
-            let fade = k.min(end - start - 1 - k).min(192) as f32 / 192.0;
-            frame.fill(x * gain * fade);
-        }
-    }
-    Ok(stereo)
-}
-
-fn read_mono(path: &Path, limit: f64) -> Result<(Vec<f32>, u32), String> {
-    let file = AudioFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if !(8_000..=192_000).contains(&file.sample_rate) {
-        return Err(format!(
-            "{}: unsupported sample rate {}",
-            path.display(),
-            file.sample_rate
-        ));
-    }
-    let stereo = file
-        .read_stereo_up_to(limit, |_, _| true)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .ok_or("audio decode was cancelled")?;
-    let mono: Vec<_> = stereo
-        .chunks_exact(2)
-        .map(|lr| 0.5 * (lr[0] + lr[1]))
-        .collect();
-    if mono.len() < 2 {
-        return Err(format!("{}: empty sample", path.display()));
-    }
-    Ok((mono, file.sample_rate))
-}
-
-fn preview(
-    mut mono: Vec<f32>,
-    rate: u32,
-    oto: &OtoEntry,
-    pitch: u8,
-) -> Result<(Vec<f32>, f64, usize), String> {
-    let frames = |ms: f64| (ms * f64::from(rate) / 1000.0).round() as usize;
-    let start = frames(oto.offset);
-    let end = if oto.cutoff < 0.0 {
-        start.saturating_add(frames(-oto.cutoff)).min(mono.len())
-    } else {
-        mono.len().saturating_sub(frames(oto.cutoff))
-    };
-    if end.saturating_sub(start) < 2 {
-        return Err(format!(
-            "{}: empty range after oto.ini timing",
-            oto.wav.display()
-        ));
-    }
-    mono.truncate(end);
-    mono.drain(..start);
-    let sustain = frames(oto.consonant).min(mono.len() - 2);
-    let steady = &mono[sustain..];
-    let analysis = &steady[..steady.len().min(4096)];
-    let target_hz = 440.0 * 2.0_f64.powf((f64::from(pitch) - 69.0) / 12.0);
-    let step = prowave_engine::audio_cleanup::aubio_yin_fast_pitch(analysis, rate, 0.2)
-        .map_or(1.0, |(hz, _)| (target_hz / f64::from(hz)).clamp(0.125, 8.0));
-    Ok((mono, step, sustain))
-}
-
-fn at_sample(mono: &[f32], mut x: f64, loop_from: Option<usize>) -> f32 {
-    let end = (mono.len() - 1) as f64;
-    if let Some(start) = loop_from {
-        let start = start as f64;
-        let blend = (end - start).min(256.0) * 0.25;
-        if x >= end {
-            x = start + blend + (x - end) % (end - start - blend);
-        }
-        if x >= end - blend {
-            let phase = ((x - end + blend) / blend) as f32;
-            return linear(mono, x) * (1.0 - phase) + linear(mono, start + x - end + blend) * phase;
-        }
-    }
-    if x < end {
-        linear(mono, x)
-    } else {
-        0.0
-    }
-}
-
-fn linear(mono: &[f32], x: f64) -> f32 {
-    let i = (x as usize).min(mono.len() - 2);
-    mono[i] + (mono[i + 1] - mono[i]) * (x - i as f64) as f32
-}
-
-fn run_resampler(
-    exe: &Path,
-    flags: &str,
-    oto: &OtoEntry,
-    note: &AriaNote,
-    out: &Path,
-) -> Result<(), String> {
-    if !exe.is_absolute()
-        || (cfg!(windows)
-            && !exe
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("exe")))
-    {
-        return Err("choose a local resampler executable".into());
-    }
-    const NAMES: [&str; 12] = [
-        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-    ];
-    let pitch = format!(
-        "{}{}",
-        NAMES[usize::from(note.pitch % 12)],
-        i16::from(note.pitch / 12) - 1
-    );
-    let mut child = Command::new(exe)
-        .arg(&oto.wav)
-        .arg(out)
-        .arg(pitch)
-        .arg("100")
-        .arg(flags)
-        .arg(oto.offset.to_string())
-        .arg(
-            (note.duration * 1000.0 + oto.preutterance)
-                .ceil()
-                .to_string(),
-        )
-        .arg(oto.consonant.to_string())
-        .arg(oto.cutoff.to_string())
-        .args(["100", "0", "!120", "AA"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("{}: {e}", exe.display()))?;
-    let started = Instant::now();
-    let error = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("{}: {status}", exe.display())),
-            Ok(None) if started.elapsed() < Duration::from_secs(30) => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => break "resampler timed out".into(),
-            Err(e) => break format!("cannot wait for resampler: {e}"),
-        }
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(error)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::worker::render;
     use super::*;
 
     pub(crate) fn fixture(dir: &Path) {
@@ -786,6 +782,43 @@ subbanks:
     }
 
     #[test]
+    fn classic_prefix_maps_and_the_builtin_arpasing_lexicon_use_local_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        fs::write(dir.path().join("prefix.map"), "C4\thigh_\t\n").unwrap();
+        let mut rows = String::from("a.wav=a,0,20,-100,10,0\na.wav=high_あ,0,20,-100,10,2\n");
+        for (i, alias) in ["- hh", "hh eh", "eh l", "l ow", "ow -"]
+            .into_iter()
+            .enumerate()
+        {
+            rows.push_str(&format!("a.wav={alias},0,20,-100,10,{}\n", i + 3));
+        }
+        fs::write(dir.path().join("oto.ini"), rows).unwrap();
+        let bank = Voicebank::load(dir.path()).unwrap();
+        let mut note = AriaNote {
+            pitch: 60,
+            duration: 0.5,
+            lyric: "a".into(),
+            ..AriaNote::default()
+        };
+        assert_eq!(bank.oto_for(&note).unwrap().overlap, 2.0);
+        note.lyric = "hello".into();
+        note.phonemizer = Phonemizer::EnArpasing;
+        let diphones = phoneme::resolve(&bank, &[note], 0).unwrap();
+        assert_eq!(
+            diphones
+                .iter()
+                .map(|(entry, _)| entry.overlap as u8)
+                .collect::<Vec<_>>(),
+            [3, 4, 5, 6, 7]
+        );
+        assert!(
+            diphones[1].1 > diphones[0].1,
+            "vowels get the sustained portion"
+        );
+    }
+
+    #[test]
     fn expression_overrides_invalidate_the_phrase_cache_key() {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path());
@@ -794,36 +827,24 @@ subbanks:
             let note = AriaNote {
                 duration: 0.1,
                 lyric: "a".to_owned(),
-                expressions,
+                data: Some(Arc::new(NoteData {
+                    expressions,
+                    ..NoteData::default()
+                })),
                 ..AriaNote::default()
             };
             AriaRenderJob::new(Arc::clone(&bank), Resampler::default(), vec![note]).cache_key()
         };
-        let neutral = NoteExpressions::default();
-        for edited in [
-            NoteExpressions {
-                exp: Some(0.5),
-                ..neutral
-            },
-            NoteExpressions {
-                air: Some(0.5),
-                ..neutral
-            },
-            NoteExpressions {
-                cha: Some(0.5),
-                ..neutral
-            },
-            NoteExpressions {
-                atk: Some(0.5),
-                ..neutral
-            },
-        ] {
+        let neutral = [None; 4];
+        for i in 0..neutral.len() {
+            let mut edited = neutral;
+            edited[i] = Some(0.5);
             assert_ne!(key(neutral), key(edited));
         }
     }
 
     #[test]
-    fn previews_alias_audio_at_note_time_and_rejects_missing_aliases() {
+    fn native_psola_aligns_the_attack_and_sustains_at_the_target_pitch() {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path());
         let bank = Voicebank::load(dir.path()).unwrap();
@@ -837,11 +858,13 @@ subbanks:
             ..AriaNote::default()
         }];
         let output = render(&bank, &Resampler::default(), &line).unwrap();
-        assert!(output[..9600].iter().all(|x| *x == 0.0));
-        assert!(
-            output[24000..].iter().any(|x| x.abs() > 0.1),
-            "preview sustains past the WAV"
-        );
+        assert!(output[..8400].iter().all(|x| *x == 0.0));
+        assert!(output[8800..9600].iter().any(|x| x.abs() > 0.02));
+        let held: Vec<_> = output[25000..33192].iter().step_by(2).copied().collect();
+        let hz = prowave_engine::audio_cleanup::aubio_yin_fast_pitch(&held, RATE, 0.2)
+            .unwrap()
+            .0;
+        assert!((hz - 440.0).abs() < 15.0, "held at {hz} Hz");
         line[0].phoneme.clear();
         assert!(render(&bank, &Resampler::default(), &line)
             .unwrap_err()

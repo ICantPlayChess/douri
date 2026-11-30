@@ -1312,7 +1312,7 @@ pub(crate) fn checked(label: &str, p: &Project, s: &crate::UiState) -> bool {
     match label {
         "Show Editor" => matches!(
             s.bottom,
-            Bottom::PianoRoll | Bottom::PitchEditor | Bottom::SessionPlayer
+            Bottom::PianoRoll | Bottom::Aria | Bottom::PitchEditor | Bottom::SessionPlayer
         ),
         "Show Piano Roll" => s.bottom == Bottom::PianoRoll,
         "Pitch Editor" | "Show Pitch Editor" => s.bottom == Bottom::PitchEditor,

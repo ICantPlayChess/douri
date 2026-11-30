@@ -710,6 +710,7 @@ fn show_event_tab(
                             mute: false,
                             lyric: crate::lyrics::Lyric::default(),
                             phoneme: crate::lyrics::Lyric::NONE,
+                            aria_id: None,
                         });
                     }
                 }

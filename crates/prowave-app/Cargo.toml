@@ -60,7 +60,7 @@ prowave-sfz = { version = "0.1.0-alpha.13", path = "../prowave-sfz" }
 prowave-exs = { version = "0.1.0-alpha.13", path = "../prowave-exs" }
 prowave-vamp = { version = "0.1.0-alpha.13", path = "../prowave-vamp" }
 prowave-vcs = { version = "0.1.0-alpha.13", path = "../prowave-vcs" }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
 encoding_rs = "0.8"
 rfd = "0.17.2"
 tempfile = "3.27.0"
