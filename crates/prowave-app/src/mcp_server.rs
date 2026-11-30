@@ -130,7 +130,7 @@ impl McpEngine {
                     },
                     "serverInfo": {
                         "name": "douri-mcp-server",
-                        "version": "0.1.0-alpha.12"
+                        "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
             ),

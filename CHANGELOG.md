@@ -2,6 +2,14 @@
 
 What changed in each Dōri release.
 
+## [0.1.0-alpha.13] - 2026-12-01
+
+**Alpha release:** Expect bugs and back up your projects before opening them in this version.
+
+- **Audio:** Added Slipstream ALSA and WASAPI backends. Channel EQ response nodes are easier to grab and drag.
+- **Plumbline:** Pitch correction uses Obsidian styling and Studio Matte controls, with a live pitch graph and clickable scale keys.
+- **Drum Machine:** Load a kit from a folder without leaving the existing pad view.
+
 ## [0.1.0-alpha.12] - 2026-11-29
 
 - **Vortex Pulse & Hornet Compressor**: Ported Vortex Pulse compression sustainer DSP and faceplate (`vortex_pulse.rs`, `vortex_ui.rs`) and Hornet Compressor FET-style peak compressor with faceplate (`hornet_ui.rs`).
