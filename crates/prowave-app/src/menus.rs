@@ -399,6 +399,7 @@ const MIX: &[&str] = &[
     "Pre-Fader Metering",
     "Mastering",
     "Create Mastering Track",
+    "Capstone…",
     "Stem Splitter…",
     "Eclipsa Audio…",
     "Spatial Panner…",
@@ -877,6 +878,7 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
         "Configure Track Header…"
         | "Show Master Track"
         | "Show Automation"
+        | "Capstone…"
         | "Stem Splitter…"
         | "Eclipsa Audio…"
         | "Spatial Panner…"
@@ -1390,6 +1392,7 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         "Plug-In Manager…" | "Plugin Manager" => s.show_plugin_manager = true,
         "Get Free Plug-ins" => s.free_plugins.toggle(),
         "MultiMeter" => s.show_multimeter = !s.show_multimeter,
+        "Capstone…" => crate::capstone_ui::toggle(s),
         // The ports are listed again whenever the window is opened.
         "Lantern" => {
             s.lantern.open = !s.lantern.open;
@@ -2405,7 +2408,8 @@ mod tests {
                         s.show_about,
                         s.stem_splitter.open,
                         s.diagnostics_window.open,
-                        s.lantern.open
+                        s.lantern.open,
+                        s.capstone.open
                     )
                 ),
                 (

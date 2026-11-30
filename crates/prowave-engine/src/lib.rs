@@ -15,6 +15,7 @@ pub mod audio_cleanup;
 pub mod auto_pan;
 pub mod bass808;
 pub mod calibration;
+pub mod capstone;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod clock;

@@ -96,6 +96,7 @@ This document serves as the architectural source of truth for Dōri's shipped ca
 
 - [x] **Local AI Stem Separation (`Mix > Stem Splitter…`):** Built-in `stems.rs` STFT + HPSS + Mid/Side Wiener stem splitter with Logic Pro-style `stems_ui.rs` sheet and settings integration.
 - [x] **Command Palette & Privacy-Redacted Diagnostics:** `Cmd/Ctrl+K` Command Palette and `Diagnostics…` / `douri --report` system inspector.
+- [x] **Capstone Reference Mastering (`Mix > Capstone…`):** Matches an audio file's loudness, frequency balance, peak level, and stereo width to a reference off the audio thread. Shows the matching EQ and loudness measurements, and exports a WAV that can be added to the project as a new track.
 - [ ] **Neural ONNX Stem Model & Mastering Assistant:** Optional local ONNX (`ort`/`tract`) neural stem separation backend and automated spectral/loudness Mastering Assistant.
 - [ ] **MPE & MIDI 2.0 Property Exchange:** Full per-note pitch, pressure, and timbre expression lanes inside the Piano Roll.
 - [x] **Eclipsa Audio (7.1.2 / 7.1.4) Spatial Renderer & 3-Pane Panner UI:** Zero-alloc `eclipsa.rs` 3D Object / Surround Panner DSP + Binaural downmixer, `Eclipsa Audio` Master Renderer + `3D Object Panner` + `Surround Panner` UI (`eclipsa_ui.rs`), Startup Screen Surround Format, `Project Settings > Audio`, and `Mix > Eclipsa Audio…`.
