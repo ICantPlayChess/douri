@@ -73,6 +73,10 @@ pub fn run(root: &Path) -> bool {
     println!(" Output Directory: {}", dist_dir.display());
     println!("=======================================================");
 
+    if cfg!(windows) {
+        return run_windows_native(root, &dist_dir, &staging_dir);
+    }
+
     // -------------------------------------------------------------
     // 1. Build Linux Release Binary
     // -------------------------------------------------------------
@@ -566,4 +570,84 @@ fn assemble_release_artifacts(_root: &Path, dist_dir: &Path) {
         .arg("-c")
         .arg("sha256sum Dori* dori* > SHA256SUMS.txt 2>/dev/null || true");
     let _ = cmd.status();
+}
+
+fn run_windows_native(root: &Path, dist_dir: &Path, staging_dir: &Path) -> bool {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root)
+        .args(["build", "--release", "-p", "douri", "--bin", "douri"]);
+    if !run_cmd(cmd, "Building Windows release binary (douri.exe)") {
+        return false;
+    }
+
+    let win_bin = root.join("target").join("release").join("douri.exe");
+    if !win_bin.is_file() {
+        eprintln!("Missing Windows binary: {}", win_bin.display());
+        return false;
+    }
+
+    let win_payload_dir = staging_dir.join("windows_payload");
+    let _ = fs::remove_dir_all(&win_payload_dir);
+    let _ = fs::create_dir_all(&win_payload_dir);
+
+    if fs::copy(&win_bin, win_payload_dir.join("douri.exe")).is_err() {
+        eprintln!("Failed to copy douri.exe to payload staging");
+        return false;
+    }
+    let readme = root.join("dist").join("windows").join("README.txt");
+    if readme.is_file() {
+        let _ = fs::copy(readme, win_payload_dir.join("README.txt"));
+    }
+    let license = root.join("LICENSE");
+    if license.is_file() {
+        let _ = fs::copy(license, win_payload_dir.join("LICENSE"));
+    }
+
+    let win_payload_zip = staging_dir.join("windows-payload.zip");
+    let _ = fs::remove_file(&win_payload_zip);
+    if let Err(e) = create_zip(&win_payload_dir, &win_payload_zip) {
+        eprintln!("Failed to create windows-payload.zip: {e}");
+        return false;
+    }
+
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root)
+        .env("DOURI_PAYLOAD_ZIP", &win_payload_zip)
+        .args(["build", "--release", "-p", "douri-installer"]);
+    if !run_cmd(cmd, "Building Windows douri-installer.exe") {
+        return false;
+    }
+
+    let win_installer_bin = root
+        .join("target")
+        .join("release")
+        .join("douri-installer.exe");
+    if !win_installer_bin.is_file() {
+        eprintln!("Missing Windows installer: {}", win_installer_bin.display());
+        return false;
+    }
+
+    let win_exe_out = dist_dir.join(format!("Dori-Setup-{VERSION}-x86_64.exe"));
+    let _ = fs::remove_file(&win_exe_out);
+    if fs::copy(&win_installer_bin, &win_exe_out).is_err() {
+        eprintln!("Failed to copy {}", win_exe_out.display());
+        return false;
+    }
+
+    let _ = fs::remove_dir_all(staging_dir);
+    let win_portable_out = package_portable_windows(root, dist_dir, &win_bin);
+
+    println!("\n=======================================================");
+    println!(" Windows Release Artifacts Successfully Packaged!");
+    println!("=======================================================");
+    if let Ok(meta) = fs::metadata(&win_exe_out) {
+        println!(
+            "  -> Windows .exe:     {} ({:.2} MB)",
+            win_exe_out.display(),
+            meta.len() as f64 / 1_048_576.0
+        );
+    }
+    println!("  -> Windows Portable: {win_portable_out}");
+    println!("=======================================================\n");
+    true
 }

@@ -32,7 +32,7 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "wgpu",
     "glow",
 ] }
-wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "gles", "wgsl"] }
 bytemuck = "1"
 # eframe re-exports winit's types but not its features. `rwh_06` and the Wayland features are
 # what winit's own defaults give on Linux; `x11` is added by this crate's default feature.
@@ -85,6 +85,7 @@ libc = "0.2"
 # terminal it was started from (see src/windows_console.rs).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Console"] }
+winreg = "0.52"
 
 # The menus in the macOS system menu bar (see src/native_menu.rs).
 [target.'cfg(target_os = "macos")'.dependencies]

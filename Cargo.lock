@@ -1225,6 +1225,7 @@ dependencies = [
  "wgpu",
  "windows-sys 0.52.0",
  "winit",
+ "winreg",
  "winresource",
  "zip",
 ]

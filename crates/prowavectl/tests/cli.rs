@@ -1,4 +1,5 @@
 //! The command line, by running the built binary against the fake app.
+#![cfg(unix)]
 
 mod common;
 

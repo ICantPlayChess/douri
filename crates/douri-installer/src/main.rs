@@ -470,6 +470,8 @@ fn configure_system_integration(target_dir: &Path, installed_exe: &Path) -> Resu
             let _ = uninstall.set_value("InstallLocation", &target_dir.to_string_lossy().as_ref());
             let _ = uninstall.set_value("DisplayIcon", &exe_str);
             let _ = uninstall.set_value("UninstallString", &format!("\"{exe_str}\" --uninstall"));
+            let _ = uninstall.set_value("URLInfoAbout", &"https://github.com/triadwoozie/douri");
+            let _ = uninstall.set_value("HelpLink", &"https://github.com/triadwoozie/douri/issues");
             // "No" for Modify and Repair: the installer has no pages for them, and pointing at
             // the installer again would reinstall over the user's project defaults.
             let _ = uninstall.set_value("NoModify", &1u32);
@@ -1090,14 +1092,21 @@ fn main() -> eframe::Result<()> {
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     #[cfg(windows)]
     {
-        let backends = eframe::wgpu::Backends::from_env()
-            .unwrap_or(eframe::wgpu::Backends::VULKAN | eframe::wgpu::Backends::GL);
+        let backends = eframe::wgpu::Backends::from_env().unwrap_or(
+            eframe::wgpu::Backends::DX12
+                | eframe::wgpu::Backends::VULKAN
+                | eframe::wgpu::Backends::GL,
+        );
+        let mut backend_options = eframe::wgpu::BackendOptions::from_env_or_default();
+        if std::env::var_os("WGPU_DX12_COMPILER").is_none() {
+            backend_options.dx12.shader_compiler = eframe::wgpu::Dx12Compiler::Fxc;
+        }
         wgpu_options.wgpu_setup =
             eframe::egui_wgpu::WgpuSetup::CreateNew(eframe::egui_wgpu::WgpuSetupCreateNew {
                 instance_descriptor: eframe::wgpu::InstanceDescriptor {
                     backends,
                     flags: eframe::wgpu::InstanceFlags::from_build_config().with_env(),
-                    backend_options: eframe::wgpu::BackendOptions::from_env_or_default(),
+                    backend_options,
                     memory_budget_thresholds: eframe::wgpu::MemoryBudgetThresholds::default(),
                     display: None,
                 },
@@ -1121,6 +1130,23 @@ fn main() -> eframe::Result<()> {
         wgpu_options,
         ..Default::default()
     };
+
+    if std::env::args().any(|a| a == "--silent") {
+        let target_dir = default_install_dir();
+        let cancel = Arc::new(AtomicBool::new(false));
+        match run_install(&target_dir, "en", true, &cancel, |_, msg| {
+            println!("{msg}");
+        }) {
+            Ok(exe) => {
+                println!("Installed Dōri to {}", exe.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Silent installation failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     let screenshot_path = std::env::args()
         .position(|a| a == "--screenshot")

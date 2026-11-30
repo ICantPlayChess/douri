@@ -1,4 +1,5 @@
 //! The client against the fake app, in this process.
+#![cfg(unix)]
 
 mod common;
 
