@@ -61,7 +61,7 @@ pub fn category(kind: FxKind) -> &'static str {
         FxKind::Filter => "Filter",
         FxKind::Chorus | FxKind::Phaser | FxKind::FreqShifter => "Modulation",
         FxKind::AutoPan => "Imaging",
-        FxKind::PitchCorrection => "Pitch",
+        FxKind::PitchCorrection | FxKind::Plumbline => "Pitch",
         FxKind::Reverb | FxKind::LemonReverb | FxKind::MarbbleReverb => "Reverb",
         FxKind::Plugin => "Specialized",
         FxKind::MarbbleChannelEq | FxKind::MarbbleLinearPhaseEq => "EQ",

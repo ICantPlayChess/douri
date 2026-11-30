@@ -57,6 +57,7 @@ mod output;
 pub mod pitch_tracker;
 pub mod plugin;
 pub mod plugin_track;
+pub mod plumbline;
 pub mod prerender;
 pub mod pult_eq;
 mod routing;

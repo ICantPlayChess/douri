@@ -8,6 +8,7 @@ use crate::automation;
 use crate::i18n::{tr, trf};
 use crate::mixer::Meters;
 use crate::model::{AutoTarget, Insert, Project, Track};
+use crate::theme;
 use crate::UiState;
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Painter, Pos2, Rect,
@@ -57,6 +58,7 @@ enum Family {
     Time,
     Drive,
     Filter,
+    Pitch,
 }
 
 fn family(kind: FxKind) -> (Family, &'static str, Color32) {
@@ -102,6 +104,7 @@ fn family(kind: FxKind) -> (Family, &'static str, Color32) {
         FxKind::Filter | FxKind::FreqShifter | FxKind::AutoPan | FxKind::PitchCorrection => {
             (Family::Filter, "Pitch / Mod", FILTER_TEAL)
         }
+        FxKind::Plumbline => (Family::Pitch, tr("Pitch"), theme::ACCENT_EMERALD),
     }
 }
 
@@ -764,6 +767,7 @@ fn visual(ui: &mut Ui, insert: &Insert, reduction: f32, beat: f64, accent: Color
         FxKind::Phaser => phaser_panel(ui, &params, beat, accent),
         FxKind::Overdrive => drive_panel(ui, &params, accent),
         FxKind::Filter => filter_panel(ui, &params, accent),
+        FxKind::Plumbline => plumbline_panel(ui, &params, accent),
         FxKind::LemonLimiter => lemon_limiter_panel(ui, &params, reduction, accent),
         FxKind::LemonDelay => delay_panel(ui, &params, accent),
         FxKind::LemonDist => drive_panel(ui, &params, accent),
@@ -1163,6 +1167,15 @@ pub(crate) fn param_text(kind: FxKind, info: &ParamInfo, v: f32) -> String {
     }
     if kind == FxKind::VortexPulse && info.name == "VCA" {
         return prowave_engine::vortex_pulse::VCA_NAMES[usize::from(v >= 0.5)].to_string();
+    }
+    if kind == FxKind::Plumbline {
+        if let Some(i) = FxKind::Plumbline
+            .params()
+            .iter()
+            .position(|q| q.name == info.name)
+        {
+            return prowave_engine::plumbline::mixer_value_text(i, v);
+        }
     }
     if kind == FxKind::Decimator && info.name == "Bits" {
         return if v >= 23.5 {
@@ -4333,14 +4346,79 @@ fn filter_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], acce
     });
 }
 
+/// Plumbline's panel: the twelve notes, those the key and scale allow lit.
+fn plumbline_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], accent: Color32) {
+    use prowave_engine::plumbline::key_scale;
+    let mask = key_scale::mask(
+        params[0].round() as i32,
+        params[1].round() as i32,
+        params[2].round().clamp(0.0, 4095.0) as u16,
+        0,
+        false,
+    );
+    inset(ui, 110.0, |g, rect| {
+        let keys = rect.shrink2(vec2(14.0, 18.0));
+        let w = keys.width() / 12.0;
+        for pc in 0..12usize {
+            let on = mask & (1 << pc) != 0;
+            let black = matches!(pc, 1 | 3 | 6 | 8 | 10);
+            let cell = Rect::from_min_size(
+                pos2(keys.left() + w * pc as f32 + 1.0, keys.top()),
+                vec2(w - 2.0, keys.height() * if black { 0.6 } else { 1.0 }),
+            );
+            let fill = match (on, black) {
+                (true, _) => accent,
+                (false, true) => theme::CHROME_BG,
+                (false, false) => theme::BORDER,
+            };
+            g.rect_filled(cell, 3.0, fill);
+            g.text(
+                pos2(cell.center().x, cell.bottom() - 5.0),
+                Align2::CENTER_BOTTOM,
+                key_scale::NAMES[pc],
+                FontId::monospace(9.0),
+                if on {
+                    theme::CANVAS_BG
+                } else {
+                    theme::TEXT_MUTED
+                },
+            );
+        }
+        g.text(
+            pos2(rect.left() + 12.0, rect.bottom() - 6.0),
+            Align2::LEFT_BOTTOM,
+            format!(
+                "{} {}",
+                key_scale::KEYS[(params[0].round() as usize).min(12)],
+                key_scale::SCALES[(params[1].round() as usize).min(8)]
+            ),
+            FontId::monospace(8.5),
+            theme::TEXT_MUTED,
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Insert;
 
     #[test]
+    fn plumbline_shows_its_notes_and_its_settings_in_words() {
+        let kind = FxKind::Plumbline;
+        let text = |name: &str, v: f32| {
+            let info = kind.params().iter().find(|q| q.name == name).unwrap();
+            param_text(kind, info, v)
+        };
+        assert_eq!(text("Key", 10.0), "A");
+        assert_eq!(text("Scale", 2.0), "Minor");
+        assert_eq!(text("Retune Speed", 35.0), "35 ms");
+        assert_eq!(text("Flex-Tune", 0.0), "Off");
+        assert_eq!(text("Formant", -300.0), "-3.0 st");
+    }
+
+    #[test]
     fn every_effect_window_draws_without_changing_its_insert() {
-        use crate::model::Insert;
         let kinds = [
             FxKind::ChannelEq,
             FxKind::MultiEq,
@@ -4355,6 +4433,7 @@ mod tests {
             FxKind::Limiter,
             FxKind::Amp,
             FxKind::Reverb,
+            FxKind::Plumbline,
         ];
         let mut p = Project::empty();
         p.tracks[0].inserts = kinds.iter().copied().map(Insert::new).collect();
