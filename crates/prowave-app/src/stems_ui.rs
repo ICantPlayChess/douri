@@ -204,11 +204,8 @@ pub fn show(ctx: &egui::Context, project: &mut Project, s: &mut UiState) {
         .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::same(14));
 
-    let win_id = egui::Id::unique("stem_splitter_sheet");
-    let pos_id = win_id.with("pos");
-    let stored_pos = ctx.data(|d| d.get_temp::<egui::Pos2>(pos_id));
-    let mut win = egui::Window::new("Stem Splitter")
-        .id(win_id)
+    let win = egui::Window::new("Stem Splitter")
+        .id(egui::Id::unique("stem_splitter_sheet"))
         .title_bar(false)
         .frame(frame)
         .open(&mut open)
@@ -218,30 +215,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, s: &mut UiState) {
         .default_width(380.0)
         .min_width(380.0)
         .max_width(380.0);
-    if let Some(pos) = stored_pos {
-        win = win.current_pos(pos);
-    }
-    win.show(ctx, |ui| {
+    let window = win.show(ctx, |ui| {
         ui.set_width(352.0);
         ui.set_max_width(352.0);
-        // Middle-mouse drag anywhere inside the Stem Splitter modal pans/moves the dialog.
-        let (mid_down, mid_delta, mid_pos) = ctx.input(|i| {
-            (
-                i.pointer.button_down(egui::PointerButton::Middle),
-                i.pointer.delta(),
-                i.pointer.latest_pos(),
-            )
-        });
-        if mid_down {
-            if let Some(area_r) = ctx.memory(|m| m.area_rect(win_id)) {
-                if mid_pos.is_some_and(|p| area_r.contains(p)) {
-                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    if mid_delta != egui::Vec2::ZERO {
-                        ctx.data_mut(|d| d.insert_temp(pos_id, area_r.min + mid_delta));
-                    }
-                }
-            }
-        }
 
         // Top header bar: circular X | centered "Stem Splitter" | circular blue checkmark
         ui.horizontal(|ui| {
@@ -267,8 +243,9 @@ pub fn show(ctx: &egui::Context, project: &mut Project, s: &mut UiState) {
             }
 
             let title_w = (ui.available_width() - 34.0).max(80.0);
+            // The window handles moving before layout; the title must not capture the drag.
             let (title_rect, title_resp) =
-                ui.allocate_exact_size(vec2(title_w, 28.0), Sense::drag());
+                ui.allocate_exact_size(vec2(title_w, 28.0), Sense::hover());
             ui.painter().text(
                 title_rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -278,15 +255,6 @@ pub fn show(ctx: &egui::Context, project: &mut Project, s: &mut UiState) {
             );
             if title_resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::Grab);
-            }
-            if title_resp.dragged() {
-                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                let delta = title_resp.drag_delta();
-                let cur = ctx
-                    .memory(|m| m.area_rect(win_id))
-                    .map(|r| r.min)
-                    .unwrap_or_else(|| pos2(120.0, 80.0));
-                ctx.data_mut(|d| d.insert_temp(pos_id, cur + delta));
             }
 
             let (ok_rect, ok_resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
@@ -738,6 +706,10 @@ pub fn show(ctx: &egui::Context, project: &mut Project, s: &mut UiState) {
             }
         }
     });
+
+    if window.is_some_and(|window| window.response.dragged()) {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
 
     if trigger_run {
         if let Some((ti, ri)) = target {
