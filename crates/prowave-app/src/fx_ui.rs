@@ -65,9 +65,8 @@ fn family(kind: FxKind) -> (Family, &'static str, Color32) {
     match kind {
         // A plug-in has its own window (a LADSPA one `plugin_rack`, a hosted one `plugin_window`).
         FxKind::Plugin => (Family::Filter, "Plug-in", FILTER_TEAL),
-        FxKind::ChannelEq | FxKind::MultiEq | FxKind::PultEq | FxKind::KestrelEq => {
-            (Family::Eq, "EQ", EQ_BLUE)
-        }
+        FxKind::ChannelEq => (Family::Eq, "EQ", theme::ACCENT_BLUE),
+        FxKind::MultiEq | FxKind::PultEq | FxKind::KestrelEq => (Family::Eq, "EQ", EQ_BLUE),
         FxKind::Compressor
         | FxKind::MultiComp
         | FxKind::Gate
@@ -245,7 +244,7 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
     let mut edited = insert;
     let mut edits: Vec<Edit> = Vec::new();
     let (_, family_name, accent) = family(edited.kind);
-    let (fill, stroke) = if plumbline.is_some() {
+    let (fill, stroke) = if uses_obsidian(edited.kind) {
         (theme::CHROME_BG, theme::BORDER_STROKE)
     } else {
         (WIN_BG, Stroke::new(1.0, LINE))
@@ -704,10 +703,14 @@ fn plugin_controls(
     );
 }
 
+fn uses_obsidian(kind: FxKind) -> bool {
+    matches!(kind, FxKind::ChannelEq | FxKind::Plumbline)
+}
+
 /// The title strip: the effect's family, Bypass, Reset and any presets.
 fn header(ui: &mut Ui, edited: &mut Insert, family_name: &str, accent: Color32) {
     let plumbline = edited.kind == FxKind::Plumbline;
-    let (fill, border, ink, muted) = if plumbline {
+    let (fill, border, ink, muted) = if uses_obsidian(edited.kind) {
         (
             theme::SUB_TOOLBAR_BG,
             theme::BORDER,
@@ -2247,16 +2250,17 @@ pub(crate) fn render_channel_eq_editor(
         210.0
     };
 
+    let node_ids = ui.scope_id().with("eq_node");
     ui.horizontal(|ui| {
         // Log Frequency Plot Rect
         let (plot_rect, _) = ui.allocate_exact_size(vec2(graph_w, graph_h), Sense::hover());
         let g = ui.painter().with_clip_rect(plot_rect);
 
-        g.rect_filled(plot_rect, CornerRadius::same(6), INSET);
+        g.rect_filled(plot_rect, CornerRadius::same(6), theme::CANVAS_BG);
         g.rect_stroke(
             plot_rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, LINE),
+            theme::BORDER_STROKE,
             StrokeKind::Inside,
         );
 
@@ -2279,7 +2283,7 @@ pub(crate) fn render_channel_eq_editor(
             let x = x_of(f);
             g.line_segment(
                 [pos2(x, plot_rect.top()), pos2(x, plot_rect.bottom())],
-                Stroke::new(1.0, Color32::from_gray(0x22)),
+                Stroke::new(1.0, theme::GRID_LINE),
             );
             let lbl = if f >= 1000.0 {
                 format!("{:.0}k", f / 1000.0)
@@ -2291,7 +2295,7 @@ pub(crate) fn render_channel_eq_editor(
                 Align2::CENTER_BOTTOM,
                 lbl,
                 FontId::monospace(8.5),
-                FAINT,
+                theme::TEXT_MUTED,
             );
         }
 
@@ -2299,9 +2303,9 @@ pub(crate) fn render_channel_eq_editor(
         for db in [-18.0, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0] {
             let y = y_of(db);
             let stroke_grid = if db == 0.0 {
-                Stroke::new(1.0, Color32::from_gray(0x44))
+                theme::BORDER_STROKE
             } else {
-                Stroke::new(1.0, Color32::from_gray(0x22))
+                Stroke::new(1.0, theme::GRID_LINE)
             };
             g.line_segment(
                 [pos2(plot_rect.left(), y), pos2(plot_rect.right(), y)],
@@ -2313,7 +2317,7 @@ pub(crate) fn render_channel_eq_editor(
                     Align2::LEFT_CENTER,
                     format!("{:+.0}", db),
                     FontId::monospace(8.0),
-                    Color32::from_gray(0x55),
+                    theme::TEXT_MUTED,
                 );
             }
         }
@@ -2322,7 +2326,7 @@ pub(crate) fn render_channel_eq_editor(
             Align2::LEFT_CENTER,
             "0 dB",
             FontId::monospace(8.0),
-            Color32::from_gray(0x77),
+            theme::TEXT_MUTED,
         );
 
         // Q-Bandwidth Highlight for Selected Band
@@ -2365,11 +2369,7 @@ pub(crate) fn render_channel_eq_editor(
                     pos2(x - 2.0, plot_rect.bottom() - h),
                     pos2(x + 2.0, plot_rect.bottom()),
                 );
-                g.rect_filled(
-                    bar_rect,
-                    1.0,
-                    Color32::from_rgba_unmultiplied(111, 178, 255, 30),
-                );
+                g.rect_filled(bar_rect, 1.0, theme::ACCENT_BLUE.gamma_multiply(0.16));
             }
         }
 
@@ -2391,18 +2391,18 @@ pub(crate) fn render_channel_eq_editor(
             shape.push(pos2(last.x, y_of(0.0)));
             shape.push(pos2(first.x, y_of(0.0)));
             let fill_col = if insert.bypass {
-                Color32::from_rgba_unmultiplied(90, 90, 95, 15)
+                theme::TEXT_MUTED.gamma_multiply(0.07)
             } else {
-                Color32::from_rgba_unmultiplied(111, 178, 255, 35)
+                theme::ACCENT_BLUE.gamma_multiply(0.18)
             };
             g.add(Shape::convex_polygon(shape, fill_col, Stroke::NONE));
         }
 
         // Curve stroke
         let curve_stroke_col = if insert.bypass {
-            Color32::from_rgb(0x55, 0x55, 0x58)
+            theme::TEXT_MUTED
         } else {
-            Color32::from_rgb(0x6f, 0xb2, 0xff)
+            theme::ACCENT_BLUE
         };
         g.add(Shape::line(pts, Stroke::new(2.0, curve_stroke_col)));
 
@@ -2410,20 +2410,15 @@ pub(crate) fn render_channel_eq_editor(
         for (i, meta) in EQ_BANDS_META.iter().enumerate() {
             let is_on = insert.params[meta.on_idx] > 0.5;
             let f = insert.params[meta.freq_idx];
-            let gain = if meta.is_cut {
-                0.0
-            } else {
-                insert.params[meta.gain_idx]
-            };
+            let gain_or_slope = insert.params[meta.gain_idx];
+            let gain = if meta.is_cut { 0.0 } else { gain_or_slope };
             let q = insert.params[meta.q_idx];
             let node_center = pos2(x_of(f), y_of(gain));
             let handle_r = Rect::from_center_size(node_center, vec2(18.0, 18.0));
 
-            let handle_resp = ui.interact(
-                handle_r,
-                ui.scope_id().with(("eq_node", i)),
-                Sense::click_and_drag(),
-            );
+            let id = node_ids.with(i);
+            let handle_resp =
+                ui.interact(handle_r.intersect(plot_rect), id, Sense::click_and_drag());
 
             if handle_resp.hovered() || handle_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -2440,30 +2435,41 @@ pub(crate) fn render_channel_eq_editor(
                     // 12 dB/Oct default
                 }
             }
-            if handle_resp.dragged() {
+            let drag_id = id.with("drag");
+            if handle_resp.drag_started() {
                 selected_band = i;
                 ui.data_mut(|d| d.insert_temp(sel_id, i));
-                let delta = handle_resp.drag_delta();
-                let new_hz = hz_of(node_center.x + delta.x).clamp(20.0, 20000.0);
-                eq_set_param(track, slot, insert, edits, meta.freq_idx, new_hz, false);
-
-                if !meta.is_cut {
-                    let new_gain =
-                        (gain - delta.y / (plot_rect.height() * 0.5) * 24.0).clamp(-24.0, 24.0);
-                    eq_set_param(track, slot, insert, edits, meta.gain_idx, new_gain, false);
-                } else {
-                    let slope_step = (delta.y / 24.0).round() as i32;
-                    if slope_step != 0 {
-                        let cur_slope = insert.params[meta.gain_idx];
-                        let new_slope = (cur_slope - slope_step as f32).clamp(0.0, 5.0);
-                        eq_set_param(track, slot, insert, edits, meta.gain_idx, new_slope, false);
-                    }
+                if let Some(press) = ui.input(|input| input.pointer.press_origin()) {
+                    ui.data_mut(|d| d.insert_temp(drag_id, (press, node_center, gain_or_slope)));
                 }
             }
-            if handle_resp.drag_stopped() {
-                let cur_gain = insert.params[meta.gain_idx];
-                eq_set_param(track, slot, insert, edits, meta.freq_idx, f, true);
-                eq_set_param(track, slot, insert, edits, meta.gain_idx, cur_gain, true);
+            let ended = handle_resp.drag_stopped();
+            if handle_resp.dragged() || ended {
+                let drag = ui.data_mut(|d| {
+                    let drag = d.get_temp::<(Pos2, Pos2, f32)>(drag_id);
+                    if ended {
+                        d.remove::<(Pos2, Pos2, f32)>(drag_id);
+                    }
+                    drag
+                });
+                if let Some((press, center, initial)) = drag {
+                    // Use the full gesture, including the grab offset and the release frame.
+                    let (hz, gain) =
+                        handle_resp
+                            .interact_pointer_pos()
+                            .map_or((f, gain_or_slope), |pointer| {
+                                let delta = pointer - press;
+                                let hz = hz_of(center.x + delta.x);
+                                let gain = if meta.is_cut {
+                                    (initial - (delta.y / 24.0).round()).clamp(0.0, 5.0)
+                                } else {
+                                    db_of(center.y + delta.y).clamp(-24.0, 24.0)
+                                };
+                                (hz, gain)
+                            });
+                    eq_set_param(track, slot, insert, edits, meta.freq_idx, hz, ended);
+                    eq_set_param(track, slot, insert, edits, meta.gain_idx, gain, ended);
+                }
             }
 
             // Scroll wheel adjusts Q
@@ -2482,18 +2488,14 @@ pub(crate) fn render_channel_eq_editor(
             } else {
                 5.0
             };
-            let fill_color = if is_on {
-                meta.color
-            } else {
-                Color32::from_rgb(0x44, 0x44, 0x48)
-            };
+            let fill_color = if is_on { meta.color } else { theme::CARD_HOVER };
             g.circle_filled(node_center, radius, fill_color);
             let ring_stroke = if is_sel || handle_resp.dragged() {
-                Stroke::new(1.8, Color32::WHITE)
+                Stroke::new(1.8, theme::TEXT)
             } else if handle_resp.hovered() {
-                Stroke::new(1.2, Color32::from_rgb(0xe0, 0xe0, 0xe5))
+                Stroke::new(1.2, theme::TEXT)
             } else {
-                Stroke::new(1.0, Color32::from_black_alpha(180))
+                theme::BORDER_STROKE
             };
             g.circle_stroke(node_center, radius, ring_stroke);
 
@@ -4389,6 +4391,36 @@ fn filter_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], acce
 mod tests {
     use super::*;
     use crate::model::Insert;
+
+    #[test]
+    fn channel_eq_cut_node_accumulates_small_drag_moves() {
+        let mut h = crate::ui_test::Harness::new(850.0, 480.0);
+        let mut insert = Insert::new(FxKind::ChannelEq);
+        let node = std::cell::Cell::new(egui::Id::NULL);
+        let mut edits = Vec::new();
+        let mut draw = |ui: &mut Ui| {
+            ui.set_width(window_width(FxKind::ChannelEq));
+            node.set(ui.scope_id().with("eq_node").with(0usize));
+            render_channel_eq_editor(ui, &mut insert, None, 0, 0.0, &mut edits, false);
+        };
+        h.settle(&mut draw);
+        let press = h.ctx.read_response(node.get()).unwrap().rect.center() + vec2(3.0, 2.0);
+        h.drag(
+            &[
+                press,
+                press - vec2(0.0, 7.0),
+                press - vec2(0.0, 14.0),
+                press - vec2(0.0, 21.0),
+            ],
+            egui::PointerButton::Primary,
+            &mut draw,
+        );
+        assert_eq!(insert.params[eq_idx::HPF_SLOPE], 2.0);
+        assert!((insert.params[eq_idx::HPF_FREQ] - 50.0).abs() < 0.01);
+        assert!(edits
+            .iter()
+            .any(|edit| edit.param == eq_idx::HPF_SLOPE && edit.ended));
+    }
 
     #[test]
     fn plumbline_shows_its_notes_and_its_settings_in_words() {

@@ -3759,7 +3759,9 @@ dependencies = [
 name = "prowave-engine"
 version = "0.1.0-alpha.12"
 dependencies = [
+ "alsa",
  "assert_no_alloc",
+ "audio_thread_priority",
  "chip-dsp",
  "circuit-dsp",
  "cpal",

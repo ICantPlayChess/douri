@@ -6,12 +6,13 @@
 //! other programs. If anything here is not supported the caller falls back to cpal.
 use crate::core::Readers;
 use crate::output::Renderer;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioClient3, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
@@ -121,17 +122,23 @@ where
     }
 }
 
-struct Opened {
-    client: IAudioClient3,
-    render: IAudioRenderClient,
-    event: HANDLE,
-    buffer_frames: u32,
-    period_frames: u32,
-    channels: usize,
-    sample_rate: u32,
+pub(crate) struct Opened {
+    pub(crate) client: IAudioClient3,
+    pub(crate) render: IAudioRenderClient,
+    event: OwnedHandle,
+    pub(crate) buffer_frames: u32,
+    pub(crate) period_frames: u32,
+    pub(crate) channels: usize,
+    pub(crate) sample_rate: u32,
 }
 
-fn is_float32(format: &WAVEFORMATEX) -> bool {
+impl Opened {
+    pub(crate) fn event(&self) -> HANDLE {
+        HANDLE(self.event.as_raw_handle())
+    }
+}
+
+pub(crate) fn is_float32(format: &WAVEFORMATEX) -> bool {
     // The struct is packed: copy the fields out before using them.
     let (tag, bits) = ({ format.wFormatTag } as u32, { format.wBitsPerSample });
     if bits != 32 {
@@ -162,7 +169,7 @@ fn pick_period(wanted: Option<u32>, step: u32, min: u32, max: u32) -> u32 {
     n.clamp(min, max.max(min))
 }
 
-fn open(buffer_frames: Option<u32>) -> Result<Opened, String> {
+pub(crate) fn open(buffer_frames: Option<u32>) -> Result<Opened, String> {
     // SAFETY: plain COM calls on interfaces created here; every pointer comes from WASAPI.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -200,10 +207,14 @@ unsafe fn open_with(
     client
         .InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, format_ptr, None)
         .map_err(|e| format!("InitializeSharedAudioStream({period}): {e}"))?;
-    let event = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?;
-    client.SetEventHandle(event).map_err(|e| e.to_string())?;
     let buffer_frames = client.GetBufferSize().map_err(|e| e.to_string())?;
     let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
+    let event = CreateEventW(None, false, false, PCWSTR::null()).map_err(|e| e.to_string())?;
+    // SAFETY: CreateEventW returned an owned, valid handle.
+    let event = OwnedHandle::from_raw_handle(event.0);
+    client
+        .SetEventHandle(HANDLE(event.as_raw_handle()))
+        .map_err(|e| e.to_string())?;
     Ok(Opened {
         client: client.clone(),
         render,
@@ -230,7 +241,7 @@ fn render_loop(o: Opened, mut renderer: Renderer, stop: &AtomicBool) {
         if o.client.Start().is_ok() {
             let stream_latency_us = o.client.GetStreamLatency().unwrap_or(0).max(0) as u64 / 10;
             while !stop.load(Ordering::Acquire) {
-                if WaitForSingleObject(o.event, 100) != WAIT_OBJECT_0 {
+                if WaitForSingleObject(o.event(), 100) != WAIT_OBJECT_0 {
                     continue;
                 }
                 let Ok(padding) = o.client.GetCurrentPadding() else {
@@ -258,7 +269,6 @@ fn render_loop(o: Opened, mut renderer: Renderer, stop: &AtomicBool) {
         if let Some(h) = mmcss {
             let _ = AvRevertMmThreadCharacteristics(h);
         }
-        let _ = CloseHandle(o.event);
     }
 }
 

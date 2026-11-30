@@ -70,6 +70,7 @@ This document serves as the architectural source of truth for Dōri's shipped ca
 
 - [x] **Interactive Audio Device & Buffer Selector:** Live output/input device switching and buffer size selection in `Project Settings > Audio`.
 - [x] **Native PipeWire & JACK Backends:** Direct low-latency PipeWire and JACK detection with live quantum diagnostics.
+- [x] **Slipstream monitoring:** Opt-in Core Audio, ALSA, and WASAPI backends read input on the output thread. A selected output uses the standard backend; recording is unchanged.
 - [x] **Windows Startup Deadlock Fix (`#5`):** Avoid `InnerSize` + `Maximized` Win32 message-loop deadlock on chooser-to-DAW transition.
 - [x] **Lantern MIDI Monitor (`Window > Lantern`):** Lists ports and their track and clock routing, shows the tempo and steadiness of MIDI Clock in both directions, and logs MIDI messages by name. The log can be paused, and outputs support Send Test Note and All Notes Off. Sending arbitrary messages and saving the log are not supported.
 - [ ] **Audio & Pattern Split / Join:** Sample-accurate split, join, and trim tools for audio, Pattern, Drummer, and take-folder regions (matching MIDI region parity).

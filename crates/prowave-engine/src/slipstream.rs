@@ -1,17 +1,7 @@
-//! Slipstream: one Core Audio callback for the sound going out and the sound coming in.
-//!
-//! The usual way (a stream for the output and another for the input) gives two callbacks on
-//! two clocks, so a monitored input has to be resampled and given a backlog to absorb the
-//! drift between them. Slipstream asks Core Audio for a single callback of the default output
-//! device that carries both: the input of that device arrives in the same call, at the same
-//! rate and on the same clock as the output block, so monitoring goes straight through with no
-//! drift and the smallest delay the device allows (Logic Pro: the I/O of one interface).
-//!
-//! It serves monitoring only; recording still opens its input the usual way. It is opt-in and
-//! macOS only; if the device cannot be opened this way the engine starts the usual way.
-//!
-//! The pure part, [`Bridge`] (hand the input to the engine, then render the output), runs and
-//! is tested everywhere. The Core Audio part is `device`, compiled on macOS.
+//! Slipstream runs monitoring on the output thread (Logic Pro: one interface for I/O).
+//! The default device's input shares a Core Audio callback on macOS. On Linux, ALSA reads
+//! capture before writing each output block. Windows uses the default WASAPI endpoints,
+//! which may have different sample rates. Recording still uses its own input stream.
 
 use crate::monitor::InputFeed;
 use crate::output::Renderer;
@@ -24,6 +14,9 @@ const RING_SECONDS: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Format {
     pub rate: u32,
+    /// The rate the input arrives at: the output's own where the device gives both on one clock,
+    /// another where the two sides of the device run at different rates (the feed converts).
+    pub in_rate: u32,
     /// Channels of the first output stream, interleaved.
     pub out_channels: usize,
     /// Channels of the first input stream, interleaved; 0 when the device has no input.
@@ -47,9 +40,9 @@ impl Bridge {
     /// A bridge, and the feed the engine monitors through (`None` without an input).
     pub(crate) fn new(renderer: Renderer, format: &Format) -> (Self, Option<Box<InputFeed>>) {
         let (input, feed) = if format.in_channels > 0 {
-            let slots = (format.rate as f32 * RING_SECONDS) as usize * format.in_channels;
+            let slots = (format.in_rate as f32 * RING_SECONDS) as usize * format.in_channels;
             let (tx, rx) = RingBuffer::<f32>::new(slots.max(format.in_channels * 64));
-            let feed = InputFeed::new(rx, format.in_channels, format.rate);
+            let feed = InputFeed::new(rx, format.in_channels, format.in_rate);
             (Some(tx), Some(Box::new(feed)))
         } else {
             (None, None)
@@ -90,6 +83,10 @@ impl Bridge {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use crate::slipstream_alsa::{probe, Stream};
+#[cfg(windows)]
+pub(crate) use crate::slipstream_wasapi::{start, Stream};
 #[cfg(target_os = "macos")]
 pub(crate) use device::{probe, Stream};
 
@@ -290,6 +287,7 @@ mod device {
             device,
             Format {
                 rate: rate_hz as u32,
+                in_rate: rate_hz as u32,
                 out_channels,
                 in_channels,
                 buffer,
@@ -449,6 +447,7 @@ mod tests {
     fn format(in_channels: usize) -> Format {
         Format {
             rate: 48_000,
+            in_rate: 48_000,
             out_channels: 2,
             in_channels,
             buffer: 64,
@@ -473,18 +472,38 @@ mod tests {
     }
 
     #[test]
-    fn a_block_with_input_renders_clean_audio() {
+    fn a_block_with_input_does_not_allocate() {
         let f = format(2);
         let (mut b, feed) = bridge(&f);
         assert!(feed.is_some());
         let input = vec![0.5f32; 64 * 2];
         let mut out = vec![1.0f32; 64 * 2];
         for _ in 0..8 {
-            b.block(Some(&input), &mut out);
+            assert_no_alloc::assert_no_alloc(|| b.block(Some(&input), &mut out));
             assert!(out.iter().all(|s| s.is_finite()));
         }
+
         // An empty song with nothing monitored is silent.
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn a_different_capture_rate_is_used_to_resample_monitoring_input() {
+        let f = Format {
+            in_rate: 24_000,
+            ..format(1)
+        };
+        let (mut b, feed) = bridge(&f);
+        let Some(mut feed) = feed else {
+            panic!("a capture stream supplies a feed");
+        };
+        b.block(Some(&[0.5; 64]), &mut [0.0; 128]);
+        feed.set_output_rate(f.rate as f32);
+        feed.advance();
+        feed.advance();
+        assert_eq!(feed.value(0), 0.0);
+        feed.advance();
+        assert_eq!(feed.value(0), 0.25);
     }
 
     #[test]

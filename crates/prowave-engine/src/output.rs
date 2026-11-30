@@ -250,9 +250,9 @@ enum Output {
     /// Windows: our own WASAPI stream with the smallest period the audio engine allows.
     #[cfg(windows)]
     Wasapi(#[allow(dead_code)] crate::wasapi::LowLatencyStream),
-    /// macOS: Slipstream, one Core Audio callback for the default output and its input. Holds
-    /// the monitoring feed until the app takes it.
-    #[cfg(target_os = "macos")]
+    /// One audio thread for the default output and its input. Holds the monitoring feed
+    /// until the app takes it.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Slipstream(
         #[allow(dead_code)] crate::slipstream::Stream,
         Option<Box<crate::monitor::InputFeed>>,
@@ -344,17 +344,18 @@ impl Renderer {
 }
 
 impl Engine {
-    /// macOS: starts Slipstream on the system's default output (see `slipstream.rs`): the
-    /// output and the same device's input in one callback, so monitoring has no drift. An
-    /// error means the caller should start the usual way.
-    #[cfg(target_os = "macos")]
+    /// Start Slipstream for the default output and input. On failure, use the usual output.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn start_slipstream(buffer_frames: Option<u32>) -> Result<Self, EngineError> {
         let (device, format) =
             crate::slipstream::probe(buffer_frames).map_err(EngineError::Backend)?;
-        let (tx, rx) = RingBuffer::<Command>::new(1024);
+        let (tx, rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
         let (gtx, grx) = RingBuffer::<Garbage>::new(GARBAGE_CAPACITY);
+        let (live_tx, live_rx) = RingBuffer::<crate::core::LiveMidiEvent>::new(2048);
+        let armed_track = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shared = Arc::new(Shared::new());
         let mut core = EngineCore::new(format.rate, rx, gtx, shared.clone());
+        core.set_live_midi(live_rx, armed_track.clone());
         let readers = core.take_readers();
         let state = readers
             .state
@@ -371,6 +372,8 @@ impl Engine {
             },
             shared,
             state,
+            live_midi_tx: Some(live_tx),
+            armed_track,
             midi_out: readers.midi,
             mtc_out: readers.mtc,
             clock_out: readers.clock,
@@ -386,11 +389,11 @@ impl Engine {
 
     /// Whether this engine runs on Slipstream, which monitors the input of its own device.
     pub fn is_slipstream(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             matches!(self._output, Output::Slipstream(..))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
             false
         }
@@ -399,7 +402,7 @@ impl Engine {
     /// Slipstream's monitoring feed, once; send it with `Command::SetInput`. `None` on any
     /// other engine, when the device has no input, or when it was taken.
     pub fn take_slipstream_feed(&mut self) -> Option<Box<crate::monitor::InputFeed>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if let Output::Slipstream(_, feed) = &mut self._output {
             return feed.take();
         }
@@ -536,6 +539,54 @@ impl Engine {
         let host = cpal::host_from_id(cpal::HostId::Asio)
             .map_err(|error| EngineError::Backend(error.to_string()))?;
         Self::start_on_host(&host, buffer_frames)
+    }
+
+    /// Windows: starts Slipstream on the default output and input (see
+    /// `slipstream_wasapi.rs`). An error means the caller should start the usual way.
+    #[cfg(windows)]
+    pub fn start_slipstream(buffer_frames: Option<u32>) -> Result<Self, EngineError> {
+        let (tx, rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
+        let (gtx, grx) = RingBuffer::<Garbage>::new(GARBAGE_CAPACITY);
+        let (live_tx, live_rx) = RingBuffer::<crate::core::LiveMidiEvent>::new(2048);
+        let armed_track = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let armed_rt = armed_track.clone();
+        let shared = Arc::new(Shared::new());
+        let shared_rt = shared.clone();
+        let make = move |sample_rate: u32, channels: usize| {
+            let mut core = EngineCore::new(sample_rate, rx, gtx, shared_rt.clone());
+            core.set_live_midi(live_rx, armed_rt);
+            let readers = core.take_readers();
+            (
+                Renderer::new(core, shared_rt, channels, sample_rate),
+                readers,
+            )
+        };
+        let (stream, format, feed, readers) =
+            crate::slipstream::start(buffer_frames, make).map_err(EngineError::Backend)?;
+        let state = readers
+            .state
+            .ok_or_else(|| EngineError::Backend("no state reader".into()))?;
+        Ok(Self {
+            commands: CommandQueue {
+                tx,
+                garbage: grx,
+                credits: GARBAGE_CAPACITY,
+            },
+            shared,
+            state,
+            live_midi_tx: Some(live_tx),
+            armed_track,
+            midi_out: readers.midi,
+            mtc_out: readers.mtc,
+            clock_out: readers.clock,
+            sample_rate: format.rate,
+            device_name: "Slipstream (system default output and input)".into(),
+            device_id: None,
+            buffer_frames: Some(format.buffer),
+            _output: Output::Slipstream(stream, feed),
+            disk: DiskThread::spawn(),
+            offline: None,
+        })
     }
 
     #[cfg(windows)]
