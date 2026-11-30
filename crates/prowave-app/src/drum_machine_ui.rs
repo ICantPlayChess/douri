@@ -6,11 +6,14 @@
 //! the changes into the engine while it plays.
 
 use crate::drum_kit::DrumsUse;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
+use crate::model::Project;
 use crate::piano_roll::Audition;
 use crate::UiState;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui};
 use prowave_engine::drum_machine::{key_of, PadKind, MAX_CHOKE, PADS};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 const PAD_W: f32 = 104.0;
 const PAD_H: f32 = 58.0;
@@ -30,8 +33,85 @@ fn key_name(key: u8) -> String {
     )
 }
 
+pub(crate) struct FolderLoad {
+    track: usize,
+    song_rev: u64,
+    original: DrumsUse,
+    path: PathBuf,
+    result: Receiver<Result<DrumsUse, String>>,
+}
+
+fn start_folder_load(
+    ctx: &egui::Context,
+    p: &Project,
+    s: &mut UiState,
+    track: usize,
+    path: PathBuf,
+    kit: DrumsUse,
+) {
+    let (tx, result) = mpsc::channel();
+    let worker_path = path.clone();
+    let original = kit.clone();
+    let repaint = ctx.clone();
+    match std::thread::Builder::new()
+        .name("douri-drum-folder".into())
+        .spawn(move || {
+            let _ = tx.send(crate::drum_folder::load(&worker_path, kit));
+            repaint.request_repaint();
+        }) {
+        Ok(_) => {
+            s.drum_folder = Some(FolderLoad {
+                track,
+                song_rev: p.song_rev,
+                original,
+                path,
+                result,
+            });
+        }
+        Err(e) => s.status = Some(trf("Cannot read {}: {}", &[&path.display(), &e])),
+    }
+}
+
+fn poll_folder_load(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
+    let Some(load) = s.drum_folder.take() else {
+        return;
+    };
+    let result = match load.result.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => {
+            s.drum_folder = Some(load);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        Err(TryRecvError::Disconnected) => Err("drum kit worker stopped".into()),
+    };
+    match result {
+        Ok(kit) => {
+            // Track indices can change while the worker is reading the folder.
+            let target = p.tracks.get_mut(load.track).filter(|t| {
+                p.song_rev == load.song_rev && t.drums.as_ref() == Some(&load.original)
+            });
+            if let Some(t) = target {
+                t.drums = Some(kit);
+                p.song_rev += 1;
+                s.drum_error = None;
+            } else {
+                s.status = Some(trf(
+                    "Cannot read {}: {}",
+                    &[
+                        &load.path.display(),
+                        &"drum machine changed during the load",
+                    ],
+                ));
+            }
+        }
+        Err(e) => s.status = Some(trf("Cannot read {}: {}", &[&load.path.display(), &e])),
+    }
+}
+
 /// The window, while `UiState::show_drum_machine` names a track that has a Drum Machine.
-pub fn show(ctx: &egui::Context, p: &mut crate::model::Project, s: &mut UiState) {
+pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
+    poll_folder_load(ctx, p, s);
     let Some(ti) = s.show_drum_machine else {
         return;
     };
@@ -42,6 +122,7 @@ pub fn show(ctx: &egui::Context, p: &mut crate::model::Project, s: &mut UiState)
     };
     let mut edited = kit.clone();
     let mut open = true;
+    let mut picked = None;
     let title = format!("{} · {}", tr("Drum Machine"), p.tracks[ti].name);
     egui::Window::new(title)
         .id(egui::Id::unique("drum_machine_window"))
@@ -50,10 +131,13 @@ pub fn show(ctx: &egui::Context, p: &mut crate::model::Project, s: &mut UiState)
         .show(ctx, |ui| {
             pads(ui, &edited, s, ti);
             ui.separator();
-            editor(ui, &mut edited, s);
+            picked = editor(ui, &mut edited, s);
         });
     if edited != kit {
-        p.tracks[ti].drums = Some(edited);
+        p.tracks[ti].drums = Some(edited.clone());
+    }
+    if let Some(path) = picked {
+        start_folder_load(ctx, p, s, ti, path, edited);
     }
     if !open {
         release(s);
@@ -181,7 +265,7 @@ fn draw_pad(
 }
 
 /// The settings of the selected pad.
-fn editor(ui: &mut Ui, kit: &mut DrumsUse, s: &mut UiState) {
+fn editor(ui: &mut Ui, kit: &mut DrumsUse, s: &mut UiState) -> Option<PathBuf> {
     let pad = s.drum_pad.min(PADS - 1);
     let selected = &mut kit.pads[pad];
     ui.label(format!(
@@ -286,13 +370,27 @@ fn editor(ui: &mut Ui, kit: &mut DrumsUse, s: &mut UiState) {
     if let Some(e) = &s.drum_error {
         ui.colored_label(
             Color32::from_rgb(0xe0, 0x70, 0x60),
-            crate::i18n::trf("Cannot use that sample: {}", &[e]),
+            trf("Cannot use that sample: {}", &[e]),
         );
     }
     ui.add_space(4.0);
-    if ui.button(tr("Reset Kit")).clicked() {
-        *kit = DrumsUse::new();
-    }
+    ui.horizontal(|ui| {
+        if ui.button(tr("Reset Kit")).clicked() {
+            *kit = DrumsUse::new();
+        }
+        if ui
+            .add_enabled(
+                s.drum_folder.is_none(),
+                egui::Button::new(tr("Load Kit Folder…")),
+            )
+            .clicked()
+        {
+            rfd::FileDialog::new().pick_folder()
+        } else {
+            None
+        }
+    })
+    .inner
 }
 
 /// The selected pad's name for the line above its settings.
@@ -318,6 +416,37 @@ mod tests {
         t.drums = Some(DrumsUse::new());
         p.tracks.push(t);
         p
+    }
+
+    #[test]
+    fn folder_load_updates_the_track_from_a_worker_without_overwriting_pad_edits() {
+        let folder = tempfile::tempdir().unwrap();
+        prowave_engine::write_wav(&folder.path().join("Kick.wav"), &[0.2; 256], 48_000).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = UiState::new();
+        let mut p = project_with_kit();
+        for edit_while_loading in [false, true] {
+            p.tracks[0].drums = Some(DrumsUse::new());
+            let kit = p.tracks[0].drums.clone().unwrap();
+            start_folder_load(&ctx, &p, &mut s, 0, folder.path().into(), kit);
+            if edit_while_loading {
+                p.tracks[0].drums.as_mut().unwrap().pads[0].settings.pan = 0.25;
+            }
+            let started = std::time::Instant::now();
+            while s.drum_folder.is_some() {
+                poll_folder_load(&ctx, &mut p, &mut s);
+                assert!(started.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let kit = p.tracks[0].drums.as_ref().unwrap();
+            if edit_while_loading {
+                assert_eq!(kit.pads[0].settings.pan, 0.25);
+                assert!(kit.pads[0].sample.is_none());
+                assert!(s.status.is_some());
+            } else {
+                assert_eq!(kit.pad_name(0), "Kick.wav");
+            }
+        }
     }
 
     #[test]

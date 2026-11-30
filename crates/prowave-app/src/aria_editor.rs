@@ -1,9 +1,9 @@
-//! Aria edits MIDI notes and UTAU aliases, and plays back their background renders.
+//! Aria edits MIDI lyrics and phoneme aliases, and plays back the rendered phrases.
 //!
-//! The worker sends a phrase to [`aria_voice::render`] and caches the resulting WAV for
-//! playback. Native PSOLA and UTAU timing-based stitching belong in that renderer; the
-//! audio callback only plays the finished file.
-use crate::aria_voice::{self, AriaNote, AriaPart, Resampler, Voicebank};
+//! The editor gives the worker an [`AriaRenderJob`] snapshot and caches the finished WAV.
+//! The separation follows OpenUtau (MIT License; Copyright (c) 2014 StAkira / OpenUtau
+//! contributors). The audio callback only plays the finished file.
+use crate::aria_voice::{self, AriaNote, AriaPart, AriaRenderJob, Resampler, Voicebank};
 use crate::i18n::{tr, trf};
 use crate::model::{Project, Region, TrackKind};
 use crate::{theme, UiState};
@@ -87,6 +87,7 @@ fn line_of(p: &Project, ti: usize, r: &Region, part: &AriaPart) -> Vec<AriaNote>
                 }
                 .into(),
                 phoneme: n.phoneme.as_str().into(),
+                ..AriaNote::default()
             })
         })
         .collect()
@@ -140,17 +141,11 @@ fn poll_banks(ctx: &egui::Context, p: &Project, state: &mut AriaState) {
 
 fn cache_dir() -> PathBuf {
     crate::recent_files::config_dir()
-        .map(|dir| dir.join("aria-utau-cache"))
+        .map(|dir| dir.join("aria-cache"))
         .unwrap_or_else(|| std::env::temp_dir().join(format!("douri-aria-{}", std::process::id())))
 }
 
-fn render_file(
-    dir: &Path,
-    bank: &Voicebank,
-    config: &Resampler,
-    line: &[AriaNote],
-    key: u64,
-) -> Result<AudioFile, String> {
+fn render_file(dir: &Path, job: &AriaRenderJob, key: u64) -> Result<AudioFile, String> {
     static CLEANED: Once = Once::new();
     CLEANED.call_once(|| crate::flex_edit::clean_cache(dir, 14));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -161,7 +156,7 @@ fn render_file(
             Err(e) => tracing::warn!("rebuilding Aria cache {}: {e}", path.display()),
         }
     }
-    let stereo = aria_voice::render(bank, config, line)?;
+    let stereo = job.render()?;
     let temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     prowave_engine::write_wav(temp.path(), &stereo, aria_voice::RATE).map_err(|e| e.to_string())?;
     temp.persist(&path).map_err(|e| e.to_string())?;
@@ -222,7 +217,8 @@ pub fn poll(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
                 }
                 continue;
             }
-            let key = aria_voice::fingerprint(bank, &state.resampler, &line);
+            let job = AriaRenderJob::new(Arc::clone(bank), state.resampler.clone(), line);
+            let key = job.cache_key();
             live_keys.insert(key);
             let since = previous
                 .remove(&(ti, ri))
@@ -261,14 +257,12 @@ pub fn poll(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
                 continue;
             }
             let (tx, result) = mpsc::channel();
-            let bank = Arc::clone(bank);
-            let config = state.resampler.clone();
             let repaint = ctx.clone();
             let dir = state.cache_dir.get_or_insert_with(cache_dir).clone();
             match std::thread::Builder::new()
                 .name("douri-aria".into())
                 .spawn(move || {
-                    let _ = tx.send(render_file(&dir, &bank, &config, &line, key));
+                    let _ = tx.send(render_file(&dir, &job, key));
                     repaint.request_repaint();
                 }) {
                 Ok(_) => state.renders.push(Render { key, result }),
@@ -371,7 +365,7 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
                     }
                 });
                 ui.label(
-                    egui::RichText::new(tr("Drop a UTAU voicebank folder here."))
+                    egui::RichText::new(tr("Drop a voicebank folder here."))
                         .color(theme::TEXT_MUTED),
                 );
                 if let Some(path) = &path {

@@ -48,7 +48,7 @@ pub struct Note {
     pub mute: bool,
     /// The word or syllable sung on this note, its lyric (see `lyrics.rs`).
     pub lyric: crate::lyrics::Lyric,
-    /// Explicit UTAU alias, carried with the note through edits.
+    /// Explicit voicebank alias, carried with the note through edits.
     pub phoneme: crate::lyrics::Lyric,
 }
 

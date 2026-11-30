@@ -8,7 +8,7 @@ static ALLOC_GUARD: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisab
 
 mod aaf;
 mod apple_loops;
-mod aria_track;
+mod aria_editor;
 mod aria_voice;
 pub mod arrange_nav;
 mod arrange_select;
@@ -33,6 +33,7 @@ pub mod cycle_area;
 mod daw_knob;
 pub mod diagnostics;
 mod drag_modes;
+mod drum_folder;
 mod drum_kit;
 mod drum_machine_ui;
 mod eclipsa_ui;
@@ -310,7 +311,7 @@ pub struct UiState {
     pub score_heard: Option<(u8, f64)>,
     /// Flex Time and Flex Pitch work running in the background.
     pub flex: flex_edit::FlexState,
-    pub aria: aria_track::AriaState,
+    pub aria: aria_editor::AriaState,
     /// The audio Groove Track's hits being read.
     pub groove: groove::GrooveState,
     /// File > Import > MIDI File… or Export > Selection as MIDI File…, run after the menus.
@@ -395,6 +396,7 @@ pub struct UiState {
     pub drum_pad: usize,
     pub drum_held: Option<usize>,
     pub drum_error: Option<String>,
+    pub(crate) drum_folder: Option<drum_machine_ui::FolderLoad>,
     /// The track whose 808 Bass window is open.
     pub show_bass808: Option<usize>,
     /// The track whose Marbble Synth / Sampler window is open.
@@ -562,7 +564,7 @@ impl UiState {
             score_heard: None,
             flex: flex_edit::FlexState::default(),
             pitch_ed: pitch_editor::PitchView::default(),
-            aria: aria_track::AriaState::default(),
+            aria: aria_editor::AriaState::default(),
             groove: groove::GrooveState::default(),
             midi_cmd: None,
             export_xml_cmd: false,
@@ -604,6 +606,7 @@ impl UiState {
             drum_pad: 0,
             drum_held: None,
             drum_error: None,
+            drum_folder: None,
             show_bass808: None,
             show_marbble_inst: None,
             show_multimeter: false,
@@ -1846,7 +1849,7 @@ impl eframe::App for App {
         tracks_area::poll_normalize(&ctx, &mut self.project, &mut self.ui);
         smart_tempo::poll(&ctx, &mut self.project, &mut self.ui);
         flex_edit::poll(&ctx, &mut self.project, &mut self.ui);
-        aria_track::poll(&ctx, &mut self.project, &mut self.ui);
+        aria_editor::poll(&ctx, &mut self.project, &mut self.ui);
         groove::poll(&ctx, &mut self.project, &mut self.ui);
         if !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
@@ -1876,7 +1879,7 @@ impl eframe::App for App {
         let over_headers = drop_pos
             .is_some_and(|pos| self.ui.tracks_headers_rect.is_some_and(|r| r.contains(pos)));
         for path in dropped {
-            if aria_track::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
+            if aria_editor::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
                 continue;
             }
             let is_proj = is_project_path(path.as_os_str());
@@ -2343,7 +2346,7 @@ impl eframe::App for App {
         user_loops::show_add_modal(&ctx, &mut s.add_loop_modal, &mut s.user_loops);
         lantern::show(&ctx, p, &mut s.lantern, self.midi_out.as_ref());
         capstone_ui::frame(&mut s.capstone, p, &ctx);
-        aria_track::show(&ctx, p, s);
+        aria_editor::show(&ctx, p, s);
         hosted_plugins::idle();
         automation::show(&ctx, p, s);
         undo_history::show(&ctx, p, s, &mut self.history);

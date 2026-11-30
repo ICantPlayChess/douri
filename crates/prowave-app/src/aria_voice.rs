@@ -1,27 +1,27 @@
-//! UTAU voicebank metadata and offline rendering for Aria.
+//! OpenUtau-compatible voicebank metadata and offline rendering for Aria.
 //!
-//! `character.txt` provides voicebank metadata. `oto.ini` maps each note's phoneme alias
-//! (or lyric) to a WAV and its timing. Both files support UTF-8 and Shift-JIS.
-//! A configured UTAU resampler CLI renders each note; otherwise Aria previews the source
-//! sample with pitch adjustment and looping. Native PSOLA is a planned fallback.
+//! The voicebank formats and render snapshots follow OpenUtau (MIT License;
+//! Copyright (c) 2014 StAkira / OpenUtau contributors).
 //!
-//! Notes currently use fixed edge fades. `preutterance` extends the CLI render length, but
-//! phrase stitching still needs to align sample lead-ins by `preutterance` and blend adjacent
-//! samples using `overlap`.
+//! Notes use the selected resampler CLI or a pitch-adjusted sample preview. Note expressions
+//! and `oto.ini` overlap are available to future renderers; native PSOLA and timing-based
+//! phrase stitching are not implemented.
 use prowave_engine::AudioFile;
 use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read};
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const RATE: u32 = 48_000;
 pub const MAX_LYRIC_CHARS: usize = 20_000;
 const MAX_PHRASE_SECONDS: f64 = 120.0;
 const MAX_SAMPLE_SECONDS: f64 = 30.0;
-const MAX_INI_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AriaPart {
@@ -30,7 +30,7 @@ pub struct AriaPart {
     pub rendered: Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct AriaNote {
     pub start: f64,
     pub duration: f64,
@@ -38,6 +38,25 @@ pub struct AriaNote {
     pub velocity: u8,
     pub lyric: String,
     pub phoneme: String,
+    pub voice_color: Option<String>,
+    pub expressions: NoteExpressions,
+}
+
+/// Optional EXP, AIR, CHA and ATK overrides passed to a phrase renderer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoteExpressions {
+    pub exp: Option<f32>,
+    pub air: Option<f32>,
+    pub cha: Option<f32>,
+    pub atk: Option<f32>,
+}
+
+impl NoteExpressions {
+    fn hash_into(self, hash: &mut impl Hasher) {
+        [self.exp, self.air, self.cha, self.atk]
+            .map(|value| value.map(f32::to_bits))
+            .hash(hash);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,12 +66,55 @@ pub struct Resampler {
 }
 
 #[derive(Debug)]
-struct Oto {
+pub struct OtoEntry {
     wav: PathBuf,
     offset: f64,
     consonant: f64,
     cutoff: f64,
     preutterance: f64,
+    overlap: f64,
+}
+
+impl OtoEntry {
+    fn hash_into(&self, hash: &mut impl Hasher) {
+        self.wav.hash(hash);
+        [
+            self.offset,
+            self.consonant,
+            self.cutoff,
+            self.preutterance,
+            self.overlap,
+        ]
+        .map(f64::to_bits)
+        .hash(hash);
+    }
+}
+
+/// A voicebank alias prefix/suffix and the MIDI note range where they apply.
+#[derive(Debug, serde::Deserialize)]
+pub struct VoiceColor {
+    color: Option<String>,
+    prefix: Option<String>,
+    suffix: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_tone_ranges")]
+    tone_ranges: Vec<RangeInclusive<u8>>,
+}
+
+impl VoiceColor {
+    fn matches(&self, color: &str, pitch: u8) -> bool {
+        self.color.as_deref().unwrap_or_default() == color
+            && (self.tone_ranges.is_empty()
+                || self.tone_ranges.iter().any(|range| range.contains(&pitch)))
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CharacterConfig {
+    name: Option<String>,
+    author: Option<String>,
+    image: Option<String>,
+    text_file_encoding: Option<String>,
+    subbanks: Option<Vec<VoiceColor>>,
 }
 
 #[derive(Debug)]
@@ -60,7 +122,8 @@ pub struct Voicebank {
     pub name: String,
     pub author: String,
     pub image: Option<PathBuf>,
-    aliases: BTreeMap<String, Oto>,
+    subbanks: Vec<VoiceColor>,
+    aliases: BTreeMap<String, OtoEntry>,
     revision: u64,
 }
 
@@ -69,6 +132,21 @@ impl Voicebank {
         let root = dir
             .canonicalize()
             .map_err(|e| format!("{}: {e}", dir.display()))?;
+        let yaml = root.join("character.yaml");
+        let yaml_text = read_optional_metadata(&yaml)?
+            .map(|bytes| decode_text(&yaml, &bytes, Some(encoding_rs::UTF_8)))
+            .transpose()?;
+        let config: CharacterConfig = match &yaml_text {
+            Some(text) => serde_saphyr::from_str::<Option<CharacterConfig>>(text)
+                .map_err(|e| format!("{}: {e}", yaml.display()))?
+                .unwrap_or_default(),
+            None => CharacterConfig::default(),
+        };
+        let encoding = config
+            .text_file_encoding
+            .as_deref()
+            .map(|label| parse_encoding(&yaml, label))
+            .transpose()?;
         let mut bank = Self {
             name: root
                 .file_name()
@@ -77,30 +155,35 @@ impl Voicebank {
                 .into_owned(),
             author: String::new(),
             image: None,
+            subbanks: config.subbanks.unwrap_or_default(),
             aliases: BTreeMap::new(),
             revision: 0,
         };
         let character = root.join("character.txt");
-        match fs::symlink_metadata(&character) {
-            Ok(meta) if meta.is_file() => {
-                for line in read_text(&character)?.lines() {
-                    let Some((key, value)) = line.split_once('=') else {
-                        continue;
-                    };
-                    let value = value.trim();
-                    match key.trim().to_ascii_lowercase().as_str() {
-                        "name" if !value.is_empty() => bank.name = value.to_owned(),
-                        "author" => bank.author = value.to_owned(),
-                        "image" if !value.is_empty() => {
-                            bank.image = relative_asset(value).map(|p| root.join(p))
-                        }
-                        _ => {}
+        if let Some(bytes) = read_optional_metadata(&character)? {
+            for line in decode_text(&character, &bytes, encoding)?.lines() {
+                let Some((key, value)) = line.split_once('=') else {
+                    continue;
+                };
+                let value = value.trim();
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "name" if !value.is_empty() => bank.name = value.to_owned(),
+                    "author" => bank.author = value.to_owned(),
+                    "image" if !value.is_empty() => {
+                        bank.image = relative_asset(value).map(|p| root.join(p))
                     }
+                    _ => {}
                 }
             }
-            Ok(_) => return Err(format!("{} is not a regular file", character.display())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", character.display())),
+        }
+        if let Some(name) = config.name.filter(|name| !name.trim().is_empty()) {
+            bank.name = name;
+        }
+        if let Some(author) = config.author {
+            bank.author = author;
+        }
+        if let Some(image) = config.image {
+            bank.image = relative_asset(&image).map(|p| root.join(p));
         }
 
         let mut files = Vec::new();
@@ -108,10 +191,12 @@ impl Voicebank {
         files.sort();
         let mut hash = DefaultHasher::new();
         root.hash(&mut hash);
+        yaml_text.hash(&mut hash);
         for ini in files {
-            let text = read_text(&ini)?;
+            let bytes = read_metadata(&ini)?;
+            let declared = oto_charset(&ini, &bytes)?;
+            let text = decode_text(&ini, &bytes, declared.or(encoding))?;
             ini.hash(&mut hash);
-            text.hash(&mut hash);
             let parent = ini.parent().unwrap_or(&root);
             for (idx, line) in text.lines().enumerate() {
                 let line = line.trim();
@@ -120,6 +205,8 @@ impl Voicebank {
                 }
                 match parse_oto(line, &root, parent) {
                     Ok((alias, oto)) => {
+                        alias.hash(&mut hash);
+                        oto.hash_into(&mut hash);
                         if let Ok(meta) = fs::metadata(&oto.wav) {
                             meta.len().hash(&mut hash);
                             meta.modified().ok().hash(&mut hash);
@@ -141,44 +228,156 @@ impl Voicebank {
         self.aliases.keys().map(String::as_str)
     }
 
-    fn oto_for(&self, note: &AriaNote) -> Result<&Oto, String> {
-        let alias = if note.phoneme.trim().is_empty() {
-            note.lyric.trim()
-        } else {
-            note.phoneme.trim()
-        };
-        if alias.is_empty() {
+    fn oto_for(&self, note: &AriaNote) -> Result<&OtoEntry, String> {
+        let explicit = note.phoneme.trim();
+        let alias = note.lyric.trim();
+        if !explicit.is_empty() {
             return self
                 .aliases
-                .get("a")
-                .or_else(|| self.aliases.get("あ"))
+                .get(explicit)
+                .or_else(|| self.mapped_oto(explicit, note))
+                .ok_or_else(|| format!("unknown phoneme alias: {explicit}"));
+        }
+        if alias.is_empty() {
+            return self
+                .mapped_oto("a", note)
+                .or_else(|| self.mapped_oto("あ", note))
                 .ok_or_else(|| "set a phoneme alias for the note".to_owned());
         }
-        self.aliases
-            .get(alias)
+        self.mapped_oto(alias, note)
             .ok_or_else(|| format!("unknown phoneme alias: {alias}"))
+    }
+
+    fn mapped_oto(&self, alias: &str, note: &AriaNote) -> Option<&OtoEntry> {
+        let lookup = |color| {
+            self.subbanks
+                .iter()
+                .filter(|bank| bank.matches(color, note.pitch))
+                .find_map(|bank| {
+                    let prefix = bank.prefix.as_deref().unwrap_or_default();
+                    let suffix = bank.suffix.as_deref().unwrap_or_default();
+                    self.aliases.get(&format!("{prefix}{alias}{suffix}"))
+                })
+        };
+        note.voice_color
+            .as_deref()
+            .and_then(lookup)
+            .or_else(|| lookup(""))
+            .or_else(|| self.aliases.get(alias))
     }
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
+fn read_optional_metadata(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => read_metadata(path).map(Some),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn read_metadata(path: &Path) -> Result<Vec<u8>, String> {
     let err = |e: io::Error| format!("{}: {e}", path.display());
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(err)?
-        .take(MAX_INI_BYTES + 1)
+        .take(MAX_METADATA_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(err)?;
-    if bytes.len() as u64 > MAX_INI_BYTES {
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
         return Err(format!("{}: metadata file is too large", path.display()));
     }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    if let Ok(utf8) = std::str::from_utf8(bytes) {
-        return Ok(utf8.to_owned());
+    Ok(bytes)
+}
+
+fn parse_encoding(path: &Path, label: &str) -> Result<&'static encoding_rs::Encoding, String> {
+    encoding_rs::Encoding::for_label(label.trim().as_bytes())
+        .filter(|e| {
+            std::ptr::eq(*e, encoding_rs::UTF_8) || std::ptr::eq(*e, encoding_rs::SHIFT_JIS)
+        })
+        .ok_or_else(|| format!("{}: unsupported text encoding {label}", path.display()))
+}
+
+fn oto_charset(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Option<&'static encoding_rs::Encoding>, String> {
+    bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .split(|&b| b == b'\n')
+        .take(10)
+        .find_map(|line| line.trim_ascii().strip_prefix(b"#Charset:"))
+        .map(|label| parse_encoding(path, &String::from_utf8_lossy(label)))
+        .transpose()
+}
+
+fn decode_text(
+    path: &Path,
+    bytes: &[u8],
+    encoding: Option<&'static encoding_rs::Encoding>,
+) -> Result<String, String> {
+    let (bytes, encoding) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
+        Some(utf8) => (utf8, Some(encoding_rs::UTF_8)),
+        None => (bytes, encoding),
+    };
+    if encoding.is_none() {
+        if let Ok(utf8) = std::str::from_utf8(bytes) {
+            return Ok(utf8.to_owned());
+        }
     }
-    encoding_rs::SHIFT_JIS
+    encoding
+        .unwrap_or(encoding_rs::SHIFT_JIS)
         .decode_without_bom_handling_and_without_replacement(bytes)
         .map(std::borrow::Cow::into_owned)
         .ok_or_else(|| format!("{}: expected UTF-8 or Shift-JIS", path.display()))
+}
+
+fn midi_tone(text: &str) -> Option<u8> {
+    let mut chars = text.trim().chars();
+    let semitone = match chars.next()?.to_ascii_uppercase() {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let (octave, accidental) = match chars.as_str() {
+        s if s.starts_with('#') => (&s[1..], 1),
+        s if s.starts_with(['b', 'B']) => (&s[1..], -1),
+        s => (s, 0),
+    };
+    let note = (i32::from(octave.parse::<i16>().ok()?) + 1) * 12 + semitone + accidental;
+    (0..128).contains(&note).then_some(note as u8)
+}
+
+fn parse_tone_range(text: &str) -> Option<RangeInclusive<u8>> {
+    midi_tone(text).map(|n| n..=n).or_else(|| {
+        // A minus sign can be part of an octave, e.g. C-1-F#0.
+        text.match_indices('-').find_map(|(i, _)| {
+            let low = midi_tone(&text[..i])?;
+            let high = midi_tone(&text[i + 1..])?;
+            (low <= high).then_some(low..=high)
+        })
+    })
+}
+
+fn deserialize_tone_ranges<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<RangeInclusive<u8>>, D::Error> {
+    let ranges: Option<Vec<String>> = serde::Deserialize::deserialize(deserializer)?;
+    ranges
+        .unwrap_or_default()
+        .iter()
+        .map(|text| {
+            parse_tone_range(text).ok_or_else(|| {
+                serde::de::Error::custom(format!("invalid subbank tone range {text}"))
+            })
+        })
+        .collect()
 }
 
 fn find_otos(dir: &Path, files: &mut Vec<PathBuf>, depth: usize) -> io::Result<()> {
@@ -204,7 +403,7 @@ fn relative_asset(text: &str) -> Option<PathBuf> {
     .then_some(path)
 }
 
-fn parse_oto(line: &str, root: &Path, dir: &Path) -> Result<(String, Oto), String> {
+fn parse_oto(line: &str, root: &Path, dir: &Path) -> Result<(String, OtoEntry), String> {
     let (name, settings) = line.split_once('=').ok_or("expected a WAV and its alias")?;
     let wav = relative_asset(name.trim()).ok_or("expected a relative WAV path")?;
     let fallback = wav
@@ -241,21 +440,48 @@ fn parse_oto(line: &str, root: &Path, dir: &Path) -> Result<(String, Oto), Strin
     let consonant = number()?.max(0.0);
     let cutoff = number()?;
     let preutterance = number()?.max(0.0);
+    let overlap = number()?;
     Ok((
         alias,
-        Oto {
+        OtoEntry {
             wav,
             offset,
             consonant,
             cutoff,
             preutterance,
+            overlap,
         },
     ))
 }
 
-pub fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -> u64 {
+/// An immutable phrase snapshot. The editor can key its cache before sending it to a worker.
+pub struct AriaRenderJob {
+    bank: Arc<Voicebank>,
+    resampler: Resampler,
+    notes: Vec<AriaNote>,
+}
+
+impl AriaRenderJob {
+    pub fn new(bank: Arc<Voicebank>, resampler: Resampler, notes: Vec<AriaNote>) -> Self {
+        Self {
+            bank,
+            resampler,
+            notes,
+        }
+    }
+
+    pub fn cache_key(&self) -> u64 {
+        fingerprint(&self.bank, &self.resampler, &self.notes)
+    }
+
+    pub fn render(&self) -> Result<Vec<f32>, String> {
+        render(&self.bank, &self.resampler, &self.notes)
+    }
+}
+
+fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -> u64 {
     let mut hash = DefaultHasher::new();
-    (1_u32, bank.revision, &resampler.executable).hash(&mut hash);
+    (2_u32, bank.revision, &resampler.executable).hash(&mut hash);
     if resampler.executable.is_some() {
         resampler.flags.hash(&mut hash);
     }
@@ -267,13 +493,20 @@ pub fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -
             note.velocity,
             &note.lyric,
             &note.phoneme,
+            &note.voice_color,
         )
             .hash(&mut hash);
+        note.expressions.hash_into(&mut hash);
     }
     hash.finish()
 }
 
-pub fn render(bank: &Voicebank, config: &Resampler, line: &[AriaNote]) -> Result<Vec<f32>, String> {
+fn render(bank: &Voicebank, config: &Resampler, line: &[AriaNote]) -> Result<Vec<f32>, String> {
+    if line.iter().any(|n| {
+        !n.start.is_finite() || n.start < 0.0 || !n.duration.is_finite() || n.duration <= 0.0
+    }) {
+        return Err("invalid note timing in phrase".into());
+    }
     let end = line
         .iter()
         .map(|n| n.start + n.duration)
@@ -283,16 +516,22 @@ pub fn render(bank: &Voicebank, config: &Resampler, line: &[AriaNote]) -> Result
             "render a phrase of at most {MAX_PHRASE_SECONDS} seconds"
         ));
     }
+    let source = line
+        .iter()
+        .enumerate()
+        .map(|(i, note)| {
+            bank.oto_for(note)
+                .map(|oto| (note, oto))
+                .map_err(|e| format!("note {}: {e}", i + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut stereo = vec![0.0; (end * f64::from(RATE)).ceil() as usize * 2];
     let scratch = if config.executable.is_some() {
         Some(tempfile::tempdir().map_err(|e| e.to_string())?)
     } else {
         None
     };
-    for (i, note) in line.iter().enumerate() {
-        let oto = bank
-            .oto_for(note)
-            .map_err(|e| format!("note {}: {e}", i + 1))?;
+    for (i, (note, oto)) in source.into_iter().enumerate() {
         let (mono, rate, step, loop_from) = match (&config.executable, &scratch) {
             (Some(exe), Some(dir)) => {
                 let out = dir.path().join(format!("{i}.wav"));
@@ -347,7 +586,7 @@ fn read_mono(path: &Path, limit: f64) -> Result<(Vec<f32>, u32), String> {
 fn preview(
     mut mono: Vec<f32>,
     rate: u32,
-    oto: &Oto,
+    oto: &OtoEntry,
     pitch: u8,
 ) -> Result<(Vec<f32>, f64, usize), String> {
     let frames = |ms: f64| (ms * f64::from(rate) / 1000.0).round() as usize;
@@ -402,7 +641,7 @@ fn linear(mono: &[f32], x: f64) -> f32 {
 fn run_resampler(
     exe: &Path,
     flags: &str,
-    oto: &Oto,
+    oto: &OtoEntry,
     note: &AriaNote,
     out: &Path,
 ) -> Result<(), String> {
@@ -494,6 +733,96 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn yaml_metadata_and_charset_map_aliases_by_color_and_pitch() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        fs::write(
+            dir.path().join("character.txt"),
+            "name=Legacy\nauthor=Recorder\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("character.yaml"),
+            r#"name: "Ember: Soft"
+image: cover.png
+text_file_encoding: utf-8
+subbanks:
+  - suffix: _low
+    tone_ranges: [C-1-B3]
+  - color: Airy
+    prefix: 'soft '
+    suffix: _upper
+    tone_ranges: [C4-F#4]
+"#,
+        )
+        .unwrap();
+        let (bytes, ..) = encoding_rs::SHIFT_JIS.encode(
+            "#Charset: shift_jis\na.wav=あ,0,20,-100,10,3\na.wav=あ_low,0,20,-100,10,-2\na.wav=soft あ_upper,0,20,-100,10,7\n",
+        );
+        fs::write(dir.path().join("oto.ini"), bytes).unwrap();
+        let bank = Voicebank::load(dir.path()).unwrap();
+        assert_eq!(
+            (bank.name.as_str(), bank.author.as_str()),
+            ("Ember: Soft", "Recorder")
+        );
+        assert!(bank
+            .image
+            .as_deref()
+            .is_some_and(|p| p.ends_with("cover.png")));
+        let mut note = AriaNote {
+            pitch: 60,
+            lyric: "あ".to_owned(),
+            voice_color: Some("Airy".to_owned()),
+            ..AriaNote::default()
+        };
+        assert_eq!(bank.oto_for(&note).unwrap().overlap, 7.0);
+        note.pitch = 0;
+        assert_eq!(bank.oto_for(&note).unwrap().overlap, -2.0);
+        note.pitch = 67;
+        assert_eq!(bank.oto_for(&note).unwrap().overlap, 3.0);
+        note.pitch = 60;
+        note.phoneme = "あ".to_owned();
+        assert_eq!(bank.oto_for(&note).unwrap().overlap, 3.0);
+    }
+
+    #[test]
+    fn expression_overrides_invalidate_the_phrase_cache_key() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let bank = Arc::new(Voicebank::load(dir.path()).unwrap());
+        let key = |expressions| {
+            let note = AriaNote {
+                duration: 0.1,
+                lyric: "a".to_owned(),
+                expressions,
+                ..AriaNote::default()
+            };
+            AriaRenderJob::new(Arc::clone(&bank), Resampler::default(), vec![note]).cache_key()
+        };
+        let neutral = NoteExpressions::default();
+        for edited in [
+            NoteExpressions {
+                exp: Some(0.5),
+                ..neutral
+            },
+            NoteExpressions {
+                air: Some(0.5),
+                ..neutral
+            },
+            NoteExpressions {
+                cha: Some(0.5),
+                ..neutral
+            },
+            NoteExpressions {
+                atk: Some(0.5),
+                ..neutral
+            },
+        ] {
+            assert_ne!(key(neutral), key(edited));
+        }
+    }
+
+    #[test]
     fn previews_alias_audio_at_note_time_and_rejects_missing_aliases() {
         let dir = tempfile::tempdir().unwrap();
         fixture(dir.path());
@@ -505,6 +834,7 @@ pub(crate) mod tests {
             velocity: 95,
             lyric: "not an alias".into(),
             phoneme: "a".into(),
+            ..AriaNote::default()
         }];
         let output = render(&bank, &Resampler::default(), &line).unwrap();
         assert!(output[..9600].iter().all(|x| *x == 0.0));
@@ -545,7 +875,7 @@ pub(crate) mod tests {
                 pitch: 69,
                 velocity: 127,
                 lyric: "a".into(),
-                phoneme: String::new(),
+                ..AriaNote::default()
             }],
         )
         .unwrap();

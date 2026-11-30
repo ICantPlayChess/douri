@@ -85,7 +85,7 @@ impl MidiSub {
         match self {
             Self::SoftwareInstrument => tr("Software Instrument"),
             Self::ExternalMidi => tr("External MIDI"),
-            Self::Aria => tr("Vocal / UTAU"),
+            Self::Aria => tr("Vocal"),
         }
     }
 }

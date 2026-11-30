@@ -35,6 +35,11 @@ Dōri builds upon and incorporates open-source software, artwork, and resources 
 - **License**: GNU General Public License v2.0 or later (GPL-2.0-or-later)
 - **Description**: TripleOscillator (TriOsc) 3-oscillator synth architecture, BitInvader-inspired WaveDraw customizable single-cycle wavetable synth, Peak Follower & LFO modulators, and CC-0 / Public Domain single-cycle geometric waveforms (`shapes/`).
 
+- **Project**: OpenUtau ([openutau/OpenUtau](https://github.com/openutau/OpenUtau))
+- **Copyright**: (c) 2014 StAkira / OpenUtau contributors
+- **License**: [MIT License](https://github.com/openutau/OpenUtau/blob/6e44e042a2a00c6f356753ccc7cf278c601f15d1/LICENSE.txt)
+- **Description**: Reference for Aria's voicebank metadata, subbank alias mapping, and background phrase rendering.
+
 ---
 
 ## 2. Icon & Graphic Assets
