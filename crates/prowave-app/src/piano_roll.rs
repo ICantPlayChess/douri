@@ -364,6 +364,7 @@ fn toolbar(
     act: &mut Actions,
 ) {
     const NS: &str = "piano_toolbar";
+    const BUTTON_GAP: f32 = 6.0;
     let g = ui.painter_at(bar);
     g.rect_filled(bar, 0.0, TOOLBAR_BG);
     g.line_segment(
@@ -463,7 +464,8 @@ fn toolbar(
 
     // Tool buttons: Pointer / Pencil (shortcuts: Esc and P).
     for (i, tool) in [Tool::Pointer, Tool::Pencil].into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x + i as f32 * 30.0, cy - 10.0), vec2(26.0, 20.0));
+        let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(26.0, 20.0));
+        x = r.right() + BUTTON_GAP;
         let resp = ui.interact(
             r,
             uid(if i == 0 {
@@ -490,7 +492,7 @@ fn toolbar(
         }
     }
     // Catch Playhead toggle button
-    let catch_r = Rect::from_min_size(pos2(bar.left() + 266.0, cy - 10.0), vec2(52.0, 20.0));
+    let catch_r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(52.0, 20.0));
     let catch_resp = ui.interact(catch_r, uid("catch"), Sense::click());
     g.rect_filled(
         catch_r,
@@ -521,19 +523,32 @@ fn toolbar(
         }
     }
 
-    // Right side: zoom sliders, then Snap.
+    // Fit the right-hand controls without covering the tools or Catch.
+    let left_end = catch_r.right() + BUTTON_GAP;
     let (lo, hi) = (12f32.ln(), 400f32.ln());
     let hz = Rect::from_min_size(pos2(bar.right() - 76.0, cy - 6.0), vec2(64.0, 12.0));
+    if hz.left() < left_end {
+        return;
+    }
     let t = ((v.beat_px.ln() - lo) / (hi - lo)).clamp(0.0, 1.0);
     if let Some(n) = slider_h(ui, &g, hz, uid("hz"), t, true) {
         v.beat_px = (lo + n * (hi - lo)).exp();
     }
     let vz = Rect::from_min_size(hz.min - vec2(86.0, 0.0), vec2(54.0, 12.0));
+    if vz.left() < left_end {
+        return;
+    }
     let t = (v.key_h - 6.0) / 18.0;
     if let Some(n) = slider_h(ui, &g, vz, uid("vz"), t, true) {
         v.key_h = 6.0 + n * 18.0;
     }
-    let snap_r = Rect::from_min_size(pos2(vz.left() - 190.0, cy - 10.0), vec2(150.0, 20.0));
+    let snap_label = g.layout_no_wrap(tr("Snap:").into(), FontId::proportional(12.5), TEXT_DIM);
+    let snap_left = (vz.left() - 190.0).max(left_end + snap_label.size().x + BUTTON_GAP);
+    let snap_width = (vz.left() - BUTTON_GAP - snap_left).min(150.0);
+    if snap_width < 80.0 {
+        return;
+    }
+    let snap_r = Rect::from_min_size(pos2(snap_left, cy - 10.0), vec2(snap_width, 20.0));
     let resp = popup_button(ui, &g, snap_r, uid("snap"), snap.label());
     egui::Popup::menu(&resp).show(|ui| {
         for m in Snap::ALL {
@@ -543,11 +558,9 @@ fn toolbar(
             }
         }
     });
-    g.text(
-        pos2(snap_r.left() - 6.0, cy),
-        Align2::RIGHT_CENTER,
-        tr("Snap:"),
-        FontId::proportional(12.5),
+    g.galley(
+        pos2(snap_r.left() - BUTTON_GAP, cy) - vec2(snap_label.size().x, snap_label.size().y / 2.0),
+        snap_label,
         TEXT_DIM,
     );
 }
@@ -1935,6 +1948,40 @@ fn _reserved_i18n() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catch_has_its_own_hit_target_after_the_tools() {
+        use crate::i18n::{self, Lang};
+        use crate::ui_test::Harness;
+
+        let previous = i18n::current();
+        for (lang, width) in [(Lang::En, 950.0), (Lang::De, 800.0)] {
+            i18n::set(lang);
+            let mut h = Harness::new(width, 420.0);
+            let mut p = Project::empty();
+            let mut s = UiState::new();
+            h.settle(|ui| show(ui, &mut p, &mut s));
+            let rect = |key: &str| {
+                h.ctx
+                    .read_response(egui::Id::unique(("piano_toolbar", key.to_string())))
+                    .unwrap()
+                    .rect
+            };
+            let pencil = rect("tool_pencil");
+            let catch = rect("catch");
+            assert!(catch.left() - pencil.right() >= 6.0);
+            assert!(rect("snap").left() > catch.right());
+
+            h.click(pencil.right_center() - vec2(2.0, 0.0), |ui| {
+                show(ui, &mut p, &mut s);
+            });
+            assert!(s.piano.tool == Tool::Pencil);
+            assert!(s.piano.catch_playhead);
+            h.click(catch.center(), |ui| show(ui, &mut p, &mut s));
+            assert!(!s.piano.catch_playhead);
+        }
+        i18n::set(previous);
+    }
 
     #[test]
     fn zoomed_out_smart_snap_uses_the_signature_beat() {
