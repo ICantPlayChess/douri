@@ -1106,3 +1106,6 @@ All Notes Off = Matikan Semua Not
 Resume = Sambung
 Pause = Jeda
 Clear = Kosongkan
+Slipstream = Slipstream
+Monitor in the output's own callback = Pantau dalam panggilan balik output sendiri
+Reads the output device's input in the same Core Audio callback as the sound going out, so monitoring has no drift. Uses the system's default output. If it cannot start, the usual output is used. = Membaca input peranti output dalam panggilan balik Core Audio yang sama dengan bunyi keluar, jadi pemantauan tiada hanyutan. Menggunakan output lalai sistem. Jika tidak dapat dimulakan, output biasa digunakan.
