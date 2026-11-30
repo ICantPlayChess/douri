@@ -82,7 +82,6 @@ This document serves as the architectural source of truth for Dōri's shipped ca
 - [x] **Vector, Modal & Wavetable Synth Engines:** Modal Voice physical modeling, `TriOsc` 3-oscillator synth, `WaveDraw` wavetable synth, and vector X/Y morphing.
 - [x] **Full Channel EQ & Multi-Model Compressor:** 8-band Channel EQ with pre/post FFT overlay and selectable VCA/FET/Opto compressor circuit models with external sidechain.
 - [x] **Plumbline (`Audio FX > Pitch`):** Live, monophonic pitch correction with key and scale selection, retune speed, vibrato, and formant controls. The mixer compensates for its 8 ms of latency. MIDI-track targets, pitch override automation, and pitch meters are not yet wired in the app.
-- [~] **Cantor Singing Voice:** The vendored `prowave-cantor` library renders notes and lyrics with a physical voice model. The Singer track, lyric editing, and background phrase rendering are not yet wired in Dōri.
 - [~] **Algorithmic Reverb & Tap Delay Designer:** Multi-model algorithmic reverb (Hall, Room, Plate) and visual multi-tap delay editor (`space_designer_ui.rs` convolution shipped; ChromaVerb/Delay Designer UI in progress).
 - [ ] **Two-Handle Bezier Automation & Output Strip Lanes:** Full Bezier curve handles on automation segments and automation lanes for Stereo Out / Master strips.
 
