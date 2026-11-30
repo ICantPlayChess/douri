@@ -104,7 +104,7 @@ fn family(kind: FxKind) -> (Family, &'static str, Color32) {
         FxKind::Filter | FxKind::FreqShifter | FxKind::AutoPan | FxKind::PitchCorrection => {
             (Family::Filter, "Pitch / Mod", FILTER_TEAL)
         }
-        FxKind::Plumbline => (Family::Pitch, tr("Pitch"), theme::ACCENT_EMERALD),
+        FxKind::Plumbline => (Family::Pitch, tr("Pitch"), theme::ACCENT_BLUE),
     }
 }
 
@@ -114,6 +114,7 @@ fn window_width(kind: FxKind) -> f32 {
         FxKind::MultiEq | FxKind::PultEq | FxKind::KestrelEq => 632.0,
         FxKind::Amp => AMP_W + 28.0,
         FxKind::MultiComp => 604.0,
+        FxKind::Plumbline => 872.0,
         _ => 560.0,
     }
 }
@@ -223,23 +224,17 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
         finish(p, s, ti, slot, insert, out.edited, out.edits, out.open);
         return;
     }
-    if insert.kind == FxKind::Plumbline {
-        // Plumbline has its own face.
+    let plumbline = (insert.kind == FxKind::Plumbline).then(|| {
         #[allow(deprecated)]
         let id = egui::Id::new(("plumbline_window", ti, slot));
-        let live = crate::plumbline_ui::Live {
-            pitch: meters
-                .pitch
-                .get(ti)
-                .copied()
-                .filter(|_| !master)
-                .unwrap_or([f32::NAN; 3]),
-        };
-        let out =
-            crate::plumbline_ui::window(ctx, &insert, track, slot, p.position_beats, id, &live);
-        finish(p, s, ti, slot, insert, out.edited, out.edits, out.open);
-        return;
-    }
+        let pitch = meters
+            .pitch
+            .get(ti)
+            .copied()
+            .filter(|_| !master)
+            .unwrap_or([f32::NAN; 3]);
+        (id, crate::plumbline_ui::history(ctx, id, pitch))
+    });
     let mut open = true;
     let title = if master {
         format!("{} · {}", tr("Stereo Out"), insert.label())
@@ -250,18 +245,25 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
     let mut edited = insert;
     let mut edits: Vec<Edit> = Vec::new();
     let (_, family_name, accent) = family(edited.kind);
+    let (fill, stroke) = if plumbline.is_some() {
+        (theme::CHROME_BG, theme::BORDER_STROKE)
+    } else {
+        (WIN_BG, Stroke::new(1.0, LINE))
+    };
     let frame = egui::Frame::NONE
-        .fill(WIN_BG)
-        .stroke(Stroke::new(1.0, LINE))
+        .fill(fill)
+        .stroke(stroke)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::ZERO);
     egui::Window::new(title)
-        .id(egui::Id::unique("fx_window"))
+        .id(plumbline
+            .as_ref()
+            .map_or_else(|| egui::Id::unique("fx_window"), |(id, _)| *id))
         .open(&mut open)
         .resizable(false)
         .frame(frame)
         .show(ctx, |ui| {
-            header(ui, &mut edited, &mut edits, family_name, accent);
+            header(ui, &mut edited, family_name, accent);
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -286,6 +288,8 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
                             accent,
                             &mut edits,
                         );
+                    } else if let Some((_, hist)) = &plumbline {
+                        crate::plumbline_ui::face(ui, &edited, track, slot, beat, hist, &mut edits);
                     } else {
                         visual(ui, &edited, reduction, beat, accent);
                         ui.add_space(10.0);
@@ -700,35 +704,50 @@ fn plugin_controls(
     );
 }
 
-/// The title strip: the effect's family, Bypass and Reset.
-fn header(
-    ui: &mut Ui,
-    edited: &mut Insert,
-    _edits: &mut [Edit],
-    family_name: &str,
-    accent: Color32,
-) {
+/// The title strip: the effect's family, Bypass, Reset and any presets.
+fn header(ui: &mut Ui, edited: &mut Insert, family_name: &str, accent: Color32) {
+    let plumbline = edited.kind == FxKind::Plumbline;
+    let (fill, border, ink, muted) = if plumbline {
+        (
+            theme::SUB_TOOLBAR_BG,
+            theme::BORDER,
+            theme::TEXT,
+            theme::TEXT_MUTED,
+        )
+    } else {
+        (HEAD_BG, LINE, TXT, FAINT)
+    };
     egui::Frame::NONE
-        .fill(HEAD_BG)
+        .fill(fill)
         .inner_margin(egui::Margin::symmetric(14, 7))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut bypass = edited.bypass;
-                let (sw_rect, _) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::hover());
-                if crate::widgets::daw_rocker_switch(
-                    ui,
-                    sw_rect,
-                    ui.make_persistent_id(("fx_pwr", edited.label())),
-                    !bypass,
-                    false,
-                ) {
-                    bypass = !bypass;
-                    edited.bypass = bypass;
+                let toggle = if plumbline {
+                    ui.add(
+                        egui::Button::selectable(
+                            edited.bypass,
+                            RichText::new(tr("Bypass")).size(10.5),
+                        )
+                        .min_size(vec2(48.0, 20.0)),
+                    )
+                    .clicked()
+                } else {
+                    let (sw_rect, _) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::hover());
+                    crate::widgets::daw_rocker_switch(
+                        ui,
+                        sw_rect,
+                        ui.make_persistent_id(("fx_pwr", edited.label())),
+                        !edited.bypass,
+                        false,
+                    )
+                };
+                if toggle {
+                    edited.bypass = !edited.bypass;
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(family_name).size(9.5).color(accent));
-                ui.label(RichText::new("·").size(10.0).color(FAINT));
-                ui.label(RichText::new(edited.label()).size(13.5).color(TXT));
+                ui.label(RichText::new("·").size(10.0).color(muted));
+                ui.label(RichText::new(edited.label()).size(13.5).color(ink));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
@@ -738,6 +757,9 @@ fn header(
                         .clicked()
                     {
                         edited.params = edited.kind.defaults();
+                    }
+                    if plumbline {
+                        crate::plumbline_ui::preset(ui, edited);
                     }
                     if let Some(mid) = edited.kind.marbble_id() {
                         crate::marbble_panel_host::drain_effect_webview(mid, &mut edited.params);
@@ -763,7 +785,7 @@ fn header(
             });
         });
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, LINE);
+    ui.painter().rect_filled(rect, 0.0, border);
 }
 
 /// The bespoke visualization of each effect.
@@ -784,7 +806,6 @@ fn visual(ui: &mut Ui, insert: &Insert, reduction: f32, beat: f64, accent: Color
         FxKind::Phaser => phaser_panel(ui, &params, beat, accent),
         FxKind::Overdrive => drive_panel(ui, &params, accent),
         FxKind::Filter => filter_panel(ui, &params, accent),
-        FxKind::Plumbline => plumbline_panel(ui, &params, accent),
         FxKind::LemonLimiter => lemon_limiter_panel(ui, &params, reduction, accent),
         FxKind::LemonDelay => delay_panel(ui, &params, accent),
         FxKind::LemonDist => drive_panel(ui, &params, accent),
@@ -794,7 +815,8 @@ fn visual(ui: &mut Ui, insert: &Insert, reduction: f32, beat: f64, accent: Color
         FxKind::LemonTransient => lemon_transient_panel(ui, &params, accent),
         FxKind::LemonReverb => lemon_reverb_panel(ui, &params, accent),
         FxKind::VortexPulse => {}
-        FxKind::PitchCorrection
+        FxKind::Plumbline
+        | FxKind::PitchCorrection
         | FxKind::Amp
         | FxKind::Reverb
         | FxKind::Plugin
@@ -4359,58 +4381,6 @@ fn filter_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], acce
             format!("{mode_name} · {cutoff:.0} Hz · Q {resonance:.1}"),
             FontId::monospace(8.5),
             DIM,
-        );
-    });
-}
-
-/// Plumbline's panel: the twelve notes, those the key and scale allow lit.
-fn plumbline_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], accent: Color32) {
-    use prowave_engine::plumbline::key_scale;
-    let mask = key_scale::mask(
-        params[0].round() as i32,
-        params[1].round() as i32,
-        params[2].round().clamp(0.0, 4095.0) as u16,
-        0,
-        false,
-    );
-    inset(ui, 110.0, |g, rect| {
-        let keys = rect.shrink2(vec2(14.0, 18.0));
-        let w = keys.width() / 12.0;
-        for pc in 0..12usize {
-            let on = mask & (1 << pc) != 0;
-            let black = matches!(pc, 1 | 3 | 6 | 8 | 10);
-            let cell = Rect::from_min_size(
-                pos2(keys.left() + w * pc as f32 + 1.0, keys.top()),
-                vec2(w - 2.0, keys.height() * if black { 0.6 } else { 1.0 }),
-            );
-            let fill = match (on, black) {
-                (true, _) => accent,
-                (false, true) => theme::CHROME_BG,
-                (false, false) => theme::BORDER,
-            };
-            g.rect_filled(cell, 3.0, fill);
-            g.text(
-                pos2(cell.center().x, cell.bottom() - 5.0),
-                Align2::CENTER_BOTTOM,
-                key_scale::NAMES[pc],
-                FontId::monospace(9.0),
-                if on {
-                    theme::CANVAS_BG
-                } else {
-                    theme::TEXT_MUTED
-                },
-            );
-        }
-        g.text(
-            pos2(rect.left() + 12.0, rect.bottom() - 6.0),
-            Align2::LEFT_BOTTOM,
-            format!(
-                "{} {}",
-                key_scale::KEYS[(params[0].round() as usize).min(12)],
-                key_scale::SCALES[(params[1].round() as usize).min(8)]
-            ),
-            FontId::monospace(8.5),
-            theme::TEXT_MUTED,
         );
     });
 }

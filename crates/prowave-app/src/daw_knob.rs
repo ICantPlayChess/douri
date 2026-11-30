@@ -176,6 +176,56 @@ pub fn draw_custom(
     custom_arc: Option<Color32>,
     preserve_case: bool,
 ) -> DawKnobResult {
+    draw_impl(
+        ui,
+        g,
+        cell,
+        cfg,
+        current_val,
+        midi_cc,
+        finish,
+        custom_arc,
+        preserve_case,
+        None,
+    )
+}
+
+/// Studio Matte FX knob with a persistent readout in the effect's display units.
+pub(crate) fn draw_with_readout(
+    ui: &mut Ui,
+    g: &Painter,
+    cell: Rect,
+    cfg: DawKnobConfig<'_>,
+    current_val: f32,
+    value_text: impl Fn(f32) -> String,
+) -> DawKnobResult {
+    draw_impl(
+        ui,
+        g,
+        cell,
+        cfg,
+        current_val,
+        None,
+        DawKnobFinish::StudioMatte,
+        Some(crate::theme::ACCENT_BLUE),
+        true,
+        Some(&value_text),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_impl(
+    ui: &mut Ui,
+    g: &Painter,
+    cell: Rect,
+    cfg: DawKnobConfig<'_>,
+    current_val: f32,
+    midi_cc: Option<u8>,
+    finish: DawKnobFinish,
+    custom_arc: Option<Color32>,
+    preserve_case: bool,
+    value_text: Option<&dyn Fn(f32) -> String>,
+) -> DawKnobResult {
     let radius = (cfg.diameter * 0.5).clamp(18.0, 28.0);
     let center = pos2(cell.center().x, cell.center().y + 2.0);
     let hit_rect = Rect::from_center_size(center, vec2(radius * 2.4, radius * 2.4));
@@ -256,14 +306,16 @@ pub fn draw_custom(
             changed = true;
             ui.close();
         }
-        let learn_label = if let Some(cc) = midi_cc {
-            format!("MIDI Learn (CC {cc})")
-        } else {
-            "MIDI Learn".to_string()
-        };
-        if ui.button(learn_label).clicked() {
-            midi_learn_clicked = true;
-            ui.close();
+        if value_text.is_none() {
+            let learn_label = if let Some(cc) = midi_cc {
+                format!("MIDI Learn (CC {cc})")
+            } else {
+                "MIDI Learn".to_string()
+            };
+            if ui.button(learn_label).clicked() {
+                midi_learn_clicked = true;
+                ui.close();
+            }
         }
     });
 
@@ -299,7 +351,15 @@ pub fn draw_custom(
     );
 
     // Interactive value readout below the knob (hidden for clean LogicSession layout; shown on hover)
-    if finish == DawKnobFinish::LogicSession {
+    if let Some(format) = value_text {
+        g.text(
+            pos2(cell.center().x, center.y + radius + 12.0),
+            Align2::CENTER_CENTER,
+            format(val),
+            FontId::proportional(10.5),
+            crate::theme::TEXT_MUTED,
+        );
+    } else if finish == DawKnobFinish::LogicSession {
         if resp.hovered() || resp.dragged() {
             resp.clone()
                 .on_hover_text(format!("{}: {}", cfg.label, format_value(cfg.unit, val)));
