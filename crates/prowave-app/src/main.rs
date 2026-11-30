@@ -433,7 +433,7 @@ pub struct UiState {
     /// Track index under the pointer when dragging a file from the browser.
     pub browser_drop_track: Option<usize>,
     /// Pending file drops from the Loop / Files browser with optional `(track, beat)`.
-    pub open_drops: Vec<(std::path::PathBuf, Option<(usize, f64)>)>,
+    pub open_drops: Vec<(std::path::PathBuf, Option<(Option<usize>, f64)>)>,
     /// Last rendered Sound Library / Loops panel rect for drop detection.
     pub library_panel_rect: Option<egui::Rect>,
     /// Active cross-panel region drag payload mirrored alongside egui DragAndDrop.
@@ -2360,13 +2360,9 @@ impl eframe::App for App {
         for (path, target) in std::mem::take(&mut self.ui.open_drops) {
             if let Some((ti, beat)) = target {
                 if import::is_audio_path(&path) {
-                    if let Err(e) = import::import_audio_at(
-                        &mut self.project,
-                        &path,
-                        Some(ti),
-                        Some(beat),
-                        &ctx,
-                    ) {
+                    if let Err(e) =
+                        import::import_audio_at(&mut self.project, &path, ti, Some(beat), &ctx)
+                    {
                         self.ui.status =
                             Some(i18n::trf("cannot import {}: {}", &[&path.display(), &e]));
                     } else {

@@ -334,8 +334,10 @@ pub fn show(ui: &mut egui::Ui, s: &mut crate::UiState) {
                     .to_string();
                 s.track_drop_slice
                     .open(crate::track_drop_slice::DropAudioSource::File { path, name });
-            } else if let (Some(ti), Some(beat)) = (s.browser_drop_track.take(), s.tracks_drop_beat)
-            {
+            } else if let Some(beat) = s.tracks_drop_beat.filter(|_| {
+                ptr.is_some_and(|p| s.tracks_timeline_rect.is_some_and(|r| r.contains(p)))
+            }) {
+                let ti = s.browser_drop_track.take();
                 s.open_drops.push((path, Some((ti, beat))));
             } else if ptr.is_some_and(|p| !browser_rect.contains(p)) {
                 s.open_drops.push((path, None));

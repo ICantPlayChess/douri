@@ -833,6 +833,46 @@ pub const REGISTRY: &[HelpEntry] = &[
         summary: "Zooms the Tracks Area to fit the selection or the entire arrangement.",
         tip: "Press Z again to restore your previous zoom level.",
     },
+    HelpEntry {
+        id: "tracks_tb_live_loops",
+        category: "Tracks Area",
+        title: "Live Loops Grid",
+        shortcut: None,
+        summary: "Shows or hides the Live Loops cell grid alongside the Tracks area.",
+        tip: "Click again or click Tracks View to return to the linear arrangement.",
+    },
+    HelpEntry {
+        id: "tracks_tb_tracks_view",
+        category: "Tracks Area",
+        title: "Tracks View",
+        shortcut: None,
+        summary: "Switches to the linear Tracks arrangement view and hides the Live Loops grid.",
+        tip: "Use Live Loops Grid to jam with cells alongside your tracks.",
+    },
+    HelpEntry {
+        id: "tracks_tb_automation",
+        category: "Tracks Area",
+        title: "Show/Hide Automation",
+        shortcut: Some("A"),
+        summary: "Shows or hides track and region automation lanes in the Tracks area.",
+        tip: "Click on an automation lane to add and shape control points.",
+    },
+    HelpEntry {
+        id: "tracks_tb_flex",
+        category: "Tracks Area",
+        title: "Show/Hide Flex",
+        shortcut: None,
+        summary: "Shows or hides Flex Time and Flex Pitch editing in the Tracks area.",
+        tip: "Right-click an audio region to choose a Flex Time or Flex Pitch mode.",
+    },
+    HelpEntry {
+        id: "tracks_tb_catch",
+        category: "Tracks Area",
+        title: "Catch Playhead",
+        shortcut: None,
+        summary: "Keeps the playhead visible by scrolling the Tracks area automatically during playback.",
+        tip: "Scrolling manually pauses Catch until you re-enable it.",
+    },
 ];
 
 pub fn lookup(id: &str) -> Option<&'static HelpEntry> {
