@@ -41,7 +41,7 @@ impl std::io::Write for UnixStream {
 }
 
 #[cfg(not(unix))]
-impl<'a> std::io::Write for &'a UnixStream {
+impl std::io::Write for &UnixStream {
     fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,

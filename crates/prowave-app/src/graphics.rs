@@ -241,12 +241,17 @@ mod tests {
             (Backend::Vulkan, DeviceType::Cpu),
         ];
         options.sort_by_key(|(b, d)| rank(*b, *d));
-        assert_eq!(options[0], (Backend::Gl, DeviceType::IntegratedGpu));
-        assert_eq!(
-            options[1],
-            (Backend::Dx12, DeviceType::DiscreteGpu),
-            "then the GPU"
-        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(options[0], (Backend::Dx12, DeviceType::DiscreteGpu));
+            assert_eq!(options[1], (Backend::Gl, DeviceType::IntegratedGpu));
+        } else {
+            assert_eq!(options[0], (Backend::Gl, DeviceType::IntegratedGpu));
+            assert_eq!(
+                options[1],
+                (Backend::Dx12, DeviceType::DiscreteGpu),
+                "then the GPU"
+            );
+        }
         assert_eq!(options[2].1, DeviceType::Cpu, "software rendering last");
     }
 
@@ -279,7 +284,11 @@ mod tests {
         assert_eq!(how.set[0].0, "WGPU_BACKEND");
         assert_eq!(
             wgpu::Backends::from_comma_list(how.set[0].1),
-            native(),
+            if cfg!(target_os = "windows") {
+                wgpu::Backends::DX12
+            } else {
+                native()
+            },
             "the value names the system's API"
         );
     }

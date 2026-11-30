@@ -1,4 +1,5 @@
 //! `prowavectl mcp` over its stdin and stdout, against the fake app.
+#![cfg(unix)]
 
 mod common;
 

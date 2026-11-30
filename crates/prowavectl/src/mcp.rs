@@ -826,7 +826,11 @@ mod tests {
         assert_eq!(reply["result"]["isError"], true);
         let text = reply["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("Start Dōri"), "{text}");
-        assert!(text.contains("not running"), "{text}");
+        if cfg!(unix) {
+            assert!(text.contains("not running"), "{text}");
+        } else {
+            assert!(text.contains("not supported on Windows"), "{text}");
+        }
 
         let reply = call(
             &mut server,
