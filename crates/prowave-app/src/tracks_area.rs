@@ -1293,14 +1293,14 @@ fn toolbar(ui: &Ui, p: &mut Project, s: &mut UiState, bar: Rect, lanes_w: f32) {
     if resp.on_hover_text(tr("Show/Hide Automation")).clicked() {
         s.auto.mode = !s.auto.mode;
     }
-    let r = Rect::from_center_size(pos2(x + 41.0, cy), vec2(26.0, 20.0));
-    let resp = icon_button(ui, &g, r, "flex", v.show_flex, draw_flex_icon);
+    let flex = Rect::from_center_size(pos2(x + 41.0, cy), vec2(26.0, 20.0));
+    let resp = icon_button(ui, &g, flex, "flex", v.show_flex, draw_flex_icon);
     crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_flex");
     if resp.on_hover_text(tr("Show/Hide Flex")).clicked() {
         v.show_flex = !v.show_flex;
     }
-    let r = Rect::from_center_size(pos2(x + 69.0, cy), vec2(26.0, 20.0));
-    let resp = icon_button(ui, &g, r, "catch", v.catch, draw_catch_icon);
+    let catch = Rect::from_min_size(pos2(flex.right() + 6.0, flex.top()), flex.size());
+    let resp = icon_button(ui, &g, catch, "catch", v.catch, draw_catch_icon);
     crate::quick_help::hover(ui.ctx(), &resp, "tracks_tb_catch");
     if resp.on_hover_text(tr("Catch Playhead")).clicked() {
         v.catch = !v.catch;
@@ -1308,7 +1308,7 @@ fn toolbar(ui: &Ui, p: &mut Project, s: &mut UiState, bar: Rect, lanes_w: f32) {
             v.catch_jump = true;
         }
     }
-    let left_end = x + 90.0;
+    let left_end = catch.right() + 8.0;
 
     // Right-hand side, laid out from the right edge.
     // Horizontal zoom (log scale, 6..600 points per bar).
@@ -5932,6 +5932,10 @@ mod toolbar_tests {
 
         assert!(s.tracks.catch);
         let r = btn_rect(&h, "catch");
+        assert!(
+            r.left() - btn_rect(&h, "flex").right() >= 6.0,
+            "Catch has a gap after the Flex button"
+        );
         h.click(r.center(), |ui| show(ui, &mut p, &mut s, &meters));
         assert!(!s.tracks.catch, "catch button toggles Catch Playhead");
     }

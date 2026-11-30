@@ -1,4 +1,8 @@
 //! Aria edits MIDI notes and UTAU aliases, and plays back their background renders.
+//!
+//! The worker sends a phrase to [`aria_voice::render`] and caches the resulting WAV for
+//! playback. Native PSOLA and UTAU timing-based stitching belong in that renderer; the
+//! audio callback only plays the finished file.
 use crate::aria_voice::{self, AriaNote, AriaPart, Resampler, Voicebank};
 use crate::i18n::{tr, trf};
 use crate::model::{Project, Region, TrackKind};

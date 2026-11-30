@@ -1,4 +1,13 @@
 //! UTAU voicebank metadata and offline rendering for Aria.
+//!
+//! `character.txt` provides voicebank metadata. `oto.ini` maps each note's phoneme alias
+//! (or lyric) to a WAV and its timing. Both files support UTF-8 and Shift-JIS.
+//! A configured UTAU resampler CLI renders each note; otherwise Aria previews the source
+//! sample with pitch adjustment and looping. Native PSOLA is a planned fallback.
+//!
+//! Notes currently use fixed edge fades. `preutterance` extends the CLI render length, but
+//! phrase stitching still needs to align sample lead-ins by `preutterance` and blend adjacent
+//! samples using `overlap`.
 use prowave_engine::AudioFile;
 use std::collections::BTreeMap;
 use std::fs;
