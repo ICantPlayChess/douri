@@ -628,6 +628,33 @@ pub fn catalog_effects() -> Vec<PluginInfo> {
         .collect()
 }
 
+/// Returns plug-in files that failed to scan in the child worker process.
+pub fn failed_scans() -> Vec<FailedPlugin> {
+    rack()
+        .files
+        .iter()
+        .filter(|f| f.plugins.is_empty() && f.error.is_some())
+        .map(|f| FailedPlugin {
+            format: f.format,
+            path: f.path.clone(),
+            reason: f.error.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// Clears failure records for failed plug-in files and triggers a rescan.
+pub fn retry_failed() {
+    {
+        let mut rack = rack();
+        rack.files
+            .retain(|f| !(f.plugins.is_empty() && f.error.is_some()));
+        if matches!(rack.scan, Scan::Done) {
+            rack.scan = Scan::NotStarted;
+        }
+    }
+    scan(false);
+}
+
 pub fn scan_status() -> Scan {
     rack().scan
 }
@@ -754,6 +781,96 @@ struct Scanned {
     path: PathBuf,
     stamp: u64,
     plugins: Vec<PluginInfo>,
+    error: Option<String>,
+}
+
+/// A plug-in file that failed to scan in the child worker process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedPlugin {
+    pub format: Format,
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JsonCache {
+    version: u32,
+    files: Vec<JsonCacheFile>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JsonCacheFile {
+    format: String,
+    path: String,
+    stamp: u64,
+    #[serde(default)]
+    error: Option<String>,
+    plugins: Vec<JsonCachePlugin>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JsonCachePlugin {
+    id: String,
+    name: String,
+    vendor: String,
+    category: String,
+}
+
+fn cache_to_json(files: &[Scanned]) -> String {
+    let doc = JsonCache {
+        version: 1,
+        files: files
+            .iter()
+            .map(|f| JsonCacheFile {
+                format: f.format.name().to_string(),
+                path: f.path.to_string_lossy().into_owned(),
+                stamp: f.stamp,
+                error: f.error.clone(),
+                plugins: f
+                    .plugins
+                    .iter()
+                    .map(|p| JsonCachePlugin {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        vendor: p.vendor.clone(),
+                        category: p.category.name().to_string(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
+}
+
+fn parse_json_cache(text: &str) -> Option<Vec<Scanned>> {
+    let doc: JsonCache = serde_json::from_str(text).ok()?;
+    let mut out = Vec::with_capacity(doc.files.len());
+    for f in doc.files {
+        let Some(format) = Format::from_name(&f.format) else {
+            continue;
+        };
+        let path = PathBuf::from(&f.path);
+        let plugins = f
+            .plugins
+            .into_iter()
+            .map(|p| PluginInfo {
+                format,
+                id: p.id,
+                name: p.name,
+                vendor: p.vendor,
+                path: path.clone(),
+                category: PluginCategory::from_name(&p.category).unwrap_or(PluginCategory::Effect),
+            })
+            .collect();
+        out.push(Scanned {
+            format,
+            path,
+            stamp: f.stamp,
+            plugins,
+            error: f.error,
+        });
+    }
+    Some(out)
 }
 
 /// A plug-in file on disk now, with the stamp that tells whether it changed.
@@ -825,6 +942,7 @@ fn parse_cache(text: &str) -> Vec<Scanned> {
                     path: PathBuf::from(path),
                     stamp,
                     plugins: Vec::new(),
+                    error: None,
                 });
             }
         } else if let Some(file) = files.last_mut() {
@@ -838,6 +956,11 @@ fn parse_cache(text: &str) -> Vec<Scanned> {
 
 #[cfg(not(test))]
 fn cache_file() -> Option<PathBuf> {
+    Some(crate::recent_files::config_dir()?.join("plugin-cache.json"))
+}
+
+#[cfg(not(test))]
+fn legacy_cache_file() -> Option<PathBuf> {
     Some(crate::recent_files::config_dir()?.join("plugins.txt"))
 }
 
@@ -878,7 +1001,13 @@ pub fn save_custom_paths(paths: &[PathBuf]) {
 /// The cache of the last scan, as far as it reads. Tests never touch the configuration folder.
 #[cfg(not(test))]
 fn read_cache() -> Vec<Scanned> {
-    cache_file()
+    if let Some(json) = cache_file()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|text| parse_json_cache(&text))
+    {
+        return json;
+    }
+    legacy_cache_file()
         .and_then(|file| std::fs::read_to_string(file).ok())
         .map(|text| parse_cache(&text))
         .unwrap_or_default()
@@ -925,13 +1054,13 @@ fn on_disk_files() -> Vec<Found> {
 }
 
 /// Lists one file's plug-ins in a child process. A crash, a refusal or a file that takes
-/// longer than [`SCAN_TIMEOUT`] gives no plug-ins.
+/// longer than [`SCAN_TIMEOUT`] returns an error description.
 #[cfg(not(test))]
-fn scan_in_child(format: Format, path: &Path) -> Vec<PluginInfo> {
+fn scan_in_child(format: Format, path: &Path) -> Result<Vec<PluginInfo>, String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let Ok(exe) = std::env::current_exe() else {
-        return Vec::new();
+        return Err("Failed to locate scanner executable".to_string());
     };
     let child = Command::new(exe)
         .arg(SCAN_ARG)
@@ -939,10 +1068,10 @@ fn scan_in_child(format: Format, path: &Path) -> Vec<PluginInfo> {
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn();
     let Ok(mut child) = child else {
-        return Vec::new();
+        return Err("Failed to spawn scanner worker".to_string());
     };
     // The output is read on its own thread so a chatty plug-in cannot fill the pipe and stall.
     let reader = child.stdout.take().map(|mut out| {
@@ -952,15 +1081,28 @@ fn scan_in_child(format: Format, path: &Path) -> Vec<PluginInfo> {
             text
         })
     });
+    let err_reader = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = err.read_to_string(&mut text);
+            text
+        })
+    });
     let started = std::time::Instant::now();
+    let mut timed_out = false;
+    let mut exit_status = None;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                exit_status = Some(status);
+                break;
+            }
             Ok(None) if started.elapsed() < SCAN_TIMEOUT => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             _ => {
                 tracing::warn!(file = %path.display(), "plug-in scan timed out");
+                timed_out = true;
                 let _ = child.kill();
                 let _ = child.wait();
                 break;
@@ -968,14 +1110,27 @@ fn scan_in_child(format: Format, path: &Path) -> Vec<PluginInfo> {
         }
     }
     let text = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    let err_text = err_reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    if timed_out {
+        return Err("Timed out while scanning".to_string());
+    }
     // Without the last line the child did not finish: what it listed is not trusted.
     if !text.lines().any(|line| line == "done") {
         tracing::warn!(file = %path.display(), "plug-in scan failed");
-        return Vec::new();
+        let trimmed = err_text.trim();
+        let reason = if !trimmed.is_empty() {
+            trimmed.lines().next().unwrap_or("Scan failed").to_string()
+        } else if let Some(status) = exit_status.filter(|s| !s.success()) {
+            format!("Worker exited with {status}")
+        } else {
+            "Worker crashed or failed to load".to_string()
+        };
+        return Err(reason);
     }
-    text.lines()
+    Ok(text
+        .lines()
         .filter_map(|line| parse_plugin_line(line, format, path))
-        .collect()
+        .collect())
 }
 
 /// Starts the scan of the installed plug-ins on a background thread, unless one runs or (without
@@ -1030,12 +1185,16 @@ fn run_scan(again: bool) {
     let total = plan.scan.len();
     for (done, file) in plan.scan.into_iter().enumerate() {
         // Listed outside the rack's lock: a child process can take a while.
-        let plugins = scan_in_child(file.format, &file.path);
+        let (plugins, error) = match scan_in_child(file.format, &file.path) {
+            Ok(list) => (list, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
         let entry = Scanned {
             format: file.format,
             path: file.path,
             stamp: file.stamp,
             plugins,
+            error,
         };
         let mut rack = rack();
         match rack
@@ -1054,7 +1213,7 @@ fn run_scan(again: bool) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(file, cache_text(&files));
+        let _ = std::fs::write(file, cache_to_json(&files));
     }
     let mut rack = rack();
     rack.scan = Scan::Done;
@@ -1086,12 +1245,14 @@ mod tests {
                 path: PathBuf::from("/plug-ins/test.clap"),
                 stamp: 42,
                 plugins: vec![info("One"), info("Two")],
+                error: None,
             },
             Scanned {
                 format: Format::Vst3,
                 path: PathBuf::from("/plug-ins/broken.vst3"),
                 stamp: 7,
                 plugins: Vec::new(),
+                error: Some("Crashed during scan".to_string()),
             },
         ];
         let read = parse_cache(&cache_text(&files));
@@ -1105,6 +1266,12 @@ mod tests {
         assert_eq!(read[0].plugins[0].path, files[0].path);
         assert_eq!((read[1].format, read[1].stamp), (Format::Vst3, 7));
         assert!(read[1].plugins.is_empty(), "a file that failed stays known");
+
+        let json_read = parse_json_cache(&cache_to_json(&files)).expect("json cache parses");
+        assert_eq!(json_read.len(), 2);
+        assert_eq!(json_read[0].plugins.len(), 2);
+        assert_eq!(json_read[0].plugins[1].name, "Two");
+        assert_eq!(json_read[1].error.as_deref(), Some("Crashed during scan"));
     }
 
     #[test]
@@ -1159,6 +1326,7 @@ mod tests {
             path: PathBuf::from(path),
             stamp,
             plugins,
+            error: None,
         }
     }
 

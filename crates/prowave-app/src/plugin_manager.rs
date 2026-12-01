@@ -7,6 +7,7 @@ use crate::i18n::{tr, trf};
 use crate::mixer::PLUGIN_NOT_FOUND;
 use crate::model::Project;
 use crate::plugins;
+use crate::theme;
 use crate::vamp;
 use crate::UiState;
 
@@ -211,6 +212,7 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
     let status = hosted_plugins::scan_status();
     let ladspa = plugins::catalog();
     let vamp_catalog = vamp::catalog();
+    let hosted_failed = hosted_plugins::failed_scans();
     let catalog = entries(&hosted_plugins::catalog(), &ladspa, &vamp_catalog);
     let in_use = not_found(p);
     let mut open = true;
@@ -262,11 +264,14 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                     if ui
                         .add_enabled(
                             !scanning
-                                && (!ladspa.skipped.is_empty() || !vamp_catalog.skipped.is_empty()),
+                                && (!hosted_failed.is_empty()
+                                    || !ladspa.skipped.is_empty()
+                                    || !vamp_catalog.skipped.is_empty()),
                             egui::Button::new(tr("Retry Failed Plug-ins")),
                         )
                         .clicked()
                     {
+                        hosted_plugins::retry_failed();
                         plugins::rescan(true);
                         vamp::rescan(true);
                     }
@@ -287,24 +292,24 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                 .resizable(false)
                 .exact_size(175.0)
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Category").strong());
+                    ui.label(egui::RichText::new(tr("Category")).strong());
                     let cat_all = s.plugin_manager_category.is_none();
-                    if ui.selectable_label(cat_all, "All").clicked() {
+                    if ui.selectable_label(cat_all, tr("All")).clicked() {
                         s.plugin_manager_category = None;
                     }
                     let cat_inst = s.plugin_manager_category.as_deref() == Some("Instruments");
-                    if ui.selectable_label(cat_inst, "Instruments").clicked() {
+                    if ui.selectable_label(cat_inst, tr("Instruments")).clicked() {
                         s.plugin_manager_category = Some("Instruments".to_string());
                     }
                     let cat_fx = s.plugin_manager_category.as_deref() == Some("Effects");
-                    if ui.selectable_label(cat_fx, "Effects").clicked() {
+                    if ui.selectable_label(cat_fx, tr("Effects")).clicked() {
                         s.plugin_manager_category = Some("Effects".to_string());
                     }
                     ui.separator();
 
-                    ui.label(egui::RichText::new("Format").strong());
+                    ui.label(egui::RichText::new(tr("Format")).strong());
                     let fmt_all = s.plugin_manager_format.is_none();
-                    if ui.selectable_label(fmt_all, "All Formats").clicked() {
+                    if ui.selectable_label(fmt_all, tr("All Formats")).clicked() {
                         s.plugin_manager_format = None;
                     }
                     for fmt in ["CLAP", "VST3", "Audio Unit", "LADSPA"] {
@@ -315,7 +320,7 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                     }
                     ui.separator();
 
-                    ui.label(egui::RichText::new("Manufacturer").strong());
+                    ui.label(egui::RichText::new(tr("Manufacturer")).strong());
                     egui::ScrollArea::vertical()
                         .id_salt("plugin_manager_vendor_list")
                         .auto_shrink(false)
@@ -352,12 +357,10 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                 let query = s.plugin_manager_search.trim().to_lowercase();
                 let rows: Vec<&Entry> = catalog
                     .iter()
-                    .filter(|info| {
-                        match s.plugin_manager_category.as_deref() {
-                            Some("Instruments") => info.category == "Instrument",
-                            Some("Effects") => info.category == "Effect",
-                            _ => true,
-                        }
+                    .filter(|info| match s.plugin_manager_category.as_deref() {
+                        Some("Instruments") => info.category == "Instrument",
+                        Some("Effects") => info.category == "Effect",
+                        _ => true,
                     })
                     .filter(|info| {
                         s.plugin_manager_format
@@ -381,7 +384,14 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                 let rem = (ui.available_width() - fixed - 30.0).max(180.0);
                 let col_name = (rem * 0.45).max(90.0);
                 let col_path = (rem * 0.55).max(90.0);
-                let widths = [col_name, COL_FORMAT, COL_CATEGORY, COL_VENDOR, col_path, COL_STATUS];
+                let widths = [
+                    col_name,
+                    COL_FORMAT,
+                    COL_CATEGORY,
+                    COL_VENDOR,
+                    col_path,
+                    COL_STATUS,
+                ];
 
                 let head = |text: &str| egui::RichText::new(text).weak();
                 row(
@@ -389,10 +399,10 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                     [
                         (head(tr("Name")), None),
                         (head(tr("Type")), None),
-                        (head("Category"), None),
+                        (head(tr("Category")), None),
                         (head(tr("Manufacturer")), None),
-                        (head("Path"), None),
-                        (head("Status"), None),
+                        (head(tr("Path")), None),
+                        (head(tr("Status")), None),
                     ],
                     widths,
                 );
@@ -412,15 +422,21 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                     .show_rows(ui, ROW, rows.len(), |ui, range| {
                         for info in &rows[range] {
                             let status_color = match info.status.as_str() {
-                                "Working" => egui::Color32::from_rgb(100, 200, 100),
-                                "Incompatible" => egui::Color32::from_rgb(220, 160, 60),
-                                "Crashed" => egui::Color32::from_rgb(230, 80, 80),
-                                _ => egui::Color32::GRAY,
+                                "Working" => theme::ACCENT_EMERALD,
+                                "Incompatible" => theme::ACCENT_AMBER,
+                                "Crashed" => theme::ACCENT_CRIMSON,
+                                _ => theme::TEXT_MUTED,
                             };
                             let status_tip = if info.latency.is_empty() {
                                 Some(info.status.clone())
                             } else {
-                                Some(format!("{}: {} ({}: {} samples)", tr("Type"), info.status, tr("Latency"), info.latency))
+                                Some(format!(
+                                    "{}: {} ({}: {} samples)",
+                                    tr("Type"),
+                                    info.status,
+                                    tr("Latency"),
+                                    info.latency
+                                ))
                             };
                             let full_path = info.path.clone();
                             row(
@@ -431,7 +447,10 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                                     (egui::RichText::new(&info.category), None),
                                     (egui::RichText::new(&info.vendor), Some(info.vendor.clone())),
                                     (egui::RichText::new(&info.path).weak(), Some(full_path)),
-                                    (egui::RichText::new(&info.status).color(status_color), status_tip),
+                                    (
+                                        egui::RichText::new(&info.status).color(status_color),
+                                        status_tip,
+                                    ),
                                 ],
                                 widths,
                             );
@@ -440,14 +459,14 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
 
                 ui.add_space(8.0);
                 // Custom Scan Paths section
-                egui::CollapsingHeader::new("Custom Scan Paths")
+                egui::CollapsingHeader::new(tr("Custom Paths"))
                     .id_salt("plugin_manager_custom_paths")
                     .default_open(true)
                     .show(ui, |ui| {
                         let mut paths = hosted_plugins::custom_paths();
                         let mut changed = false;
                         ui.horizontal(|ui| {
-                            if ui.button("Add Path…").clicked() {
+                            if ui.button(tr("Add Path…")).clicked() {
                                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                     if !paths.contains(&folder) {
                                         paths.push(folder);
@@ -457,25 +476,29 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                             }
                             if let Some(idx) = s.plugin_manager_selected_path {
                                 if idx < paths.len() {
-                                    if ui.button("Remove").clicked() {
+                                    if ui.button(tr("Remove")).clicked() {
                                         paths.remove(idx);
                                         s.plugin_manager_selected_path = None;
                                         changed = true;
                                     }
                                 }
                             }
-                            if ui.button("Rescan All").clicked() {
+                            if ui.button(tr("Rescan Plugins")).clicked() {
                                 hosted_plugins::scan(true);
                             }
                         });
 
                         if paths.is_empty() {
-                            ui.weak("No custom plugin directories configured. (Default system paths are always scanned)");
+                            ui.weak(tr("No custom plugin directories configured."));
                         } else {
                             for (idx, path) in paths.iter().enumerate() {
                                 let is_sel = s.plugin_manager_selected_path == Some(idx);
-                                if ui.selectable_label(is_sel, path.to_string_lossy()).clicked() {
-                                    s.plugin_manager_selected_path = if is_sel { None } else { Some(idx) };
+                                if ui
+                                    .selectable_label(is_sel, path.to_string_lossy())
+                                    .clicked()
+                                {
+                                    s.plugin_manager_selected_path =
+                                        if is_sel { None } else { Some(idx) };
                                 }
                             }
                         }
@@ -485,6 +508,24 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                             hosted_plugins::scan(true);
                         }
                     });
+
+                if !hosted_failed.is_empty() {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(tr("Failed Plug-ins"))
+                        .id_salt("plugin_manager_failed_hosted")
+                        .show(ui, |ui| {
+                            for fail in &hosted_failed {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(fail.format.name())
+                                            .color(theme::ACCENT_CRIMSON),
+                                    );
+                                    ui.label(fail.path.to_string_lossy().as_ref());
+                                    ui.weak(&fail.reason);
+                                });
+                            }
+                        });
+                }
 
                 ui.add_space(4.0);
                 egui::CollapsingHeader::new(tr("LADSPA scan"))

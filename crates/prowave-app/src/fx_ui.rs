@@ -346,6 +346,14 @@ fn power_button(ui: &mut Ui, on: bool) -> bool {
     response.on_hover_text(tr("Bypass")).clicked()
 }
 
+/// A/B state snapshot for a hosted third-party plug-in.
+#[derive(Clone, Default)]
+pub struct PluginAbState {
+    pub active_b: bool,
+    pub slot_a: Option<Vec<u8>>,
+    pub slot_b: Option<Vec<u8>>,
+}
+
 /// A hosted plug-in's own window, as this side follows it: the window belongs to the plug-in's
 /// process.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -363,9 +371,10 @@ const EDITOR_GRACE: f64 = 2.0;
 
 /// Closes the plug-in window that is not the one the Mixer has open any more.
 fn forget_editor(s: &mut UiState, keep: Option<u32>) {
-    if let Some(editor) = s.mixer.plugin_editor {
-        if keep != Some(editor.plugin) {
-            if let Some(instance) = crate::hosted_plugins::instance(editor.plugin) {
+    if let Some(ref editor) = s.mixer.plugin_editor {
+        let plugin = editor.plugin;
+        if keep != Some(plugin) {
+            if let Some(instance) = crate::hosted_plugins::instance(plugin) {
                 instance.close_editor();
             }
             s.mixer.plugin_editor = None;
@@ -501,6 +510,40 @@ fn plugin_window(
                                         if let Ok(blob) = std::fs::read(path) {
                                             inst.load_state(&blob);
                                         }
+                                    }
+                                }
+                                let ab = s.mixer.plugin_ab.entry(insert.hosted).or_default();
+                                let active_b = ab.active_b;
+                                let ab_label = if active_b { "B" } else { "A" };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("A/B: {ab_label}"))
+                                                .size(10.5)
+                                                .color(if active_b {
+                                                    theme::ACCENT_CYAN
+                                                } else {
+                                                    theme::ACCENT_BLUE
+                                                }),
+                                        )
+                                        .fill(theme::CARD_BG),
+                                    )
+                                    .on_hover_text(tr("Toggle A/B plug-in state"))
+                                    .clicked()
+                                {
+                                    let current = crate::hosted_plugins::state(insert.hosted);
+                                    if active_b {
+                                        ab.slot_b = current;
+                                        if let Some(ref saved_a) = ab.slot_a {
+                                            inst.load_state(saved_a);
+                                        }
+                                        ab.active_b = false;
+                                    } else {
+                                        ab.slot_a = current;
+                                        if let Some(ref saved_b) = ab.slot_b {
+                                            inst.load_state(saved_b);
+                                        }
+                                        ab.active_b = true;
                                     }
                                 }
                             }
@@ -639,6 +682,96 @@ fn plugin_controls(
         ui.label(RichText::new(tr("No plug-ins match")).color(FAINT));
         return;
     }
+
+    // Use Obsidian Studio Matte knobs for compact parameter sets (<= 32 visible params),
+    // and virtualized slider rows for large parameter banks.
+    if rows.len() <= 32 {
+        let cols = 4usize;
+        let cell_w = ((ui.available_width() - 24.0) / cols as f32).clamp(96.0, 124.0);
+        let cell_h = 84.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for chunk in rows.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for &index in chunk {
+                            let param = &instance.params()[index];
+                            let lane = track.filter(|_| index < 256).map(|t| {
+                                let target = AutoTarget::Fx {
+                                    slot: slot as u8,
+                                    param: index as u8,
+                                };
+                                (t, target)
+                            });
+                            let free =
+                                lane.is_none_or(|(t, target)| automation::editable(t, target));
+                            let value = match lane {
+                                Some((t, target)) => automation::shown_value(t, target, beat),
+                                None => instance.param(index),
+                            };
+                            let text = instance.param_text(index);
+                            let (cell, _) =
+                                ui.allocate_exact_size(vec2(cell_w, cell_h), Sense::hover());
+                            if free {
+                                let cfg = crate::daw_knob::DawKnobConfig {
+                                    id: ui.make_persistent_id(("hosted_knob", index)),
+                                    label: &param.name,
+                                    help_id: "",
+                                    style: crate::daw_knob::DawKnobStyle::Continuous,
+                                    min: 0.0,
+                                    max: 1.0,
+                                    default: param.default,
+                                    log: false,
+                                    bipolar: false,
+                                    accent: true,
+                                    unit: "",
+                                    diameter: 34.0,
+                                };
+                                let g = ui.painter().clone();
+                                let res = crate::daw_knob::draw_with_finish(
+                                    ui,
+                                    &g,
+                                    cell,
+                                    cfg,
+                                    value,
+                                    None,
+                                    crate::daw_knob::DawKnobFinish::StudioMatte,
+                                );
+                                let ended = res.response.drag_stopped();
+                                if res.changed {
+                                    match lane {
+                                        None => instance.set_param(index, res.value),
+                                        Some(_) => edits.push(Edit {
+                                            param: index,
+                                            value: res.value,
+                                            ended,
+                                        }),
+                                    }
+                                } else if ended && lane.is_some() {
+                                    edits.push(Edit {
+                                        param: index,
+                                        value,
+                                        ended: true,
+                                    });
+                                }
+                                let _ = text;
+                            } else {
+                                ui.painter().rect_filled(cell, 4.0, theme::CARD_BG);
+                                ui.painter().text(
+                                    cell.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{}\n{}", param.name, text),
+                                    egui::FontId::proportional(10.0),
+                                    FAINT,
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+        return;
+    }
+
     let height = 20.0;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(
         ui,

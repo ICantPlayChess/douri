@@ -119,6 +119,8 @@ pub struct MixerView {
     pub fx_drag: Option<(usize, usize)>,
     /// The hosted plug-in whose own window was asked for (see `fx_ui`).
     pub plugin_editor: Option<crate::fx_ui::EditorWindow>,
+    /// Per-plugin A/B state snapshots for hosted VST3/CLAP/AU plugins.
+    pub plugin_ab: std::collections::HashMap<u32, crate::fx_ui::PluginAbState>,
     /// Bounce project/section dialog triggered from the Stereo Out channel strip.
     pub bounce_cmd: bool,
     /// Open plug-in window automatically when an insert is added (synced from Project Settings > Appearance).
@@ -159,6 +161,7 @@ impl Default for MixerView {
             plugin_controls: false,
             fx_drag: None,
             plugin_editor: None,
+            plugin_ab: std::collections::HashMap::new(),
             bounce_cmd: false,
             open_plugin_on_insert: true,
             show_fader_db: true,

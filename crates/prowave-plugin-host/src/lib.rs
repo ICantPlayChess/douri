@@ -280,6 +280,8 @@ struct Shared {
     to_audio: Mutex<rtrb::Producer<(u32, f32)>>,
     audio: UnsafeCell<AudioSide>,
     latency: AtomicUsize,
+    #[cfg(target_os = "windows")]
+    editor: Mutex<Option<windows::Window>>,
 }
 
 // SAFETY: `backend` is used from two threads the way its format allows (see `Backend`), and
@@ -324,6 +326,8 @@ impl LocalInstance {
                 position: SongPosition::default(),
             }),
             latency: AtomicUsize::new(latency),
+            #[cfg(target_os = "windows")]
+            editor: Mutex::new(None),
         }))
     }
 
@@ -401,6 +405,71 @@ impl LocalInstance {
         self.0
             .latency
             .store(self.0.backend.main_latency(), Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        {
+            let mut close = false;
+            if let Ok(mut guard) = self.0.editor.lock() {
+                if let Some(win) = guard.as_mut() {
+                    if let Some((w, h)) = self.0.backend.main_editor_resized() {
+                        win.set_plugin_size(w, h);
+                    }
+                    win.tick(|| close = true);
+                }
+            }
+            if close {
+                self.close_editor();
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn has_editor(&self) -> bool {
+        self.0.backend.main_has_editor()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_editor(&self, title: &str, bypassed: bool) {
+        let Ok(mut guard) = self.0.editor.lock() else {
+            return;
+        };
+        if let Some(win) = guard.as_mut() {
+            win.set_title(title);
+            win.set_power(!bypassed);
+            if !win.open {
+                win.show();
+            }
+            return;
+        }
+        let Some(mut win) = windows::Window::new(title) else {
+            return;
+        };
+        win.set_power(!bypassed);
+        if let Some((w, h)) = self.0.backend.main_editor_open(win.parent()) {
+            win.set_plugin_size(w, h);
+            win.show();
+            *guard = Some(win);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn close_editor(&self) {
+        self.0.backend.main_editor_close();
+        if let Ok(mut guard) = self.0.editor.lock() {
+            if let Some(win) = guard.as_mut() {
+                win.hide();
+            }
+            *guard = None;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn editor_open(&self) -> bool {
+        self.0
+            .editor
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|w| w.open))
+            .unwrap_or(false)
     }
 
     /// The parameters whose position is not what the main thread last knew (the plug-in's own
@@ -636,9 +705,12 @@ impl Instance {
         }
     }
 
-    /// Whether the plug-in's own window can be shown (macOS, in a process of its own).
+    /// Whether the plug-in's own window can be shown.
     pub fn has_editor(&self) -> bool {
         match &self.0 {
+            #[cfg(target_os = "windows")]
+            Kind::Local(x) => x.has_editor(),
+            #[cfg(not(target_os = "windows"))]
             Kind::Local(_) => false,
             #[cfg(unix)]
             Kind::Remote(x) => x.has_editor(),
@@ -649,15 +721,22 @@ impl Instance {
     /// the power button lit unless `bypassed`.
     pub fn open_editor(&self, title: &str, bypassed: bool) {
         match &self.0 {
-            Kind::Local(_) => {}
+            #[cfg(target_os = "windows")]
+            Kind::Local(x) => x.open_editor(title, bypassed),
+            #[cfg(not(target_os = "windows"))]
+            Kind::Local(_) => {
+                let _ = (title, bypassed);
+            }
             #[cfg(unix)]
             Kind::Remote(x) => x.open_editor(title, bypassed),
         }
-        let _ = (title, bypassed);
     }
 
     pub fn close_editor(&self) {
         match &self.0 {
+            #[cfg(target_os = "windows")]
+            Kind::Local(x) => x.close_editor(),
+            #[cfg(not(target_os = "windows"))]
             Kind::Local(_) => {}
             #[cfg(unix)]
             Kind::Remote(x) => x.close_editor(),
@@ -667,6 +746,9 @@ impl Instance {
     /// Whether the plug-in's own window is on screen.
     pub fn editor_open(&self) -> bool {
         match &self.0 {
+            #[cfg(target_os = "windows")]
+            Kind::Local(x) => x.editor_open(),
+            #[cfg(not(target_os = "windows"))]
             Kind::Local(_) => false,
             #[cfg(unix)]
             Kind::Remote(x) => x.editor_open(),
@@ -834,7 +916,7 @@ pub fn installed_in(dir: &Path, format: Format) -> Vec<PathBuf> {
         Format::Lv2 => "lv2",
     };
     let mut out = Vec::new();
-    walk(dir, ext, 2, &mut out);
+    walk(dir, ext, 4, &mut out);
     out.sort();
     out.dedup();
     out
