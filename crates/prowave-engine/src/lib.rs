@@ -36,6 +36,11 @@ pub mod hornet;
 pub mod hydrogen;
 pub mod ir_file;
 pub mod kestrel_eq;
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
+mod lookout;
 #[cfg(not(target_arch = "wasm32"))]
 mod mapped;
 pub mod marbble_fx;
@@ -65,10 +70,6 @@ pub mod rt_alloc;
 pub mod sample_file;
 pub mod sampler;
 mod sf2;
-#[cfg_attr(
-    not(any(target_os = "macos", target_os = "linux", windows)),
-    allow(dead_code)
-)]
 mod slipstream;
 #[cfg(target_os = "linux")]
 mod slipstream_alsa;
@@ -131,6 +132,10 @@ pub use crate::freq_shifter::FreqShifterNode;
 pub use crate::fx::{
     eq_band_response_db, eq_idx, eq_response_db, response_db, Chain, Fx, FxKind, ParamInfo, Pdc,
     AMP_CABS, AMP_MODELS, EQ_BANDS, MAX_FX_PARAMS, MAX_INSERTS,
+};
+pub use crate::lookout::{
+    ink, lookout, Canvas, Fft, InkSettings, LookoutMap, PitchScale, INK_FFT, INK_HOP,
+    MAX_INK_SECONDS,
 };
 pub use crate::melody::{Algorithm, Blob, NoteAnalysis};
 pub use crate::meter::{

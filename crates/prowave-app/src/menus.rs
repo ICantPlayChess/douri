@@ -111,6 +111,7 @@ const SUBMENUS: &[(&str, &[&str])] = &[
         "Import",
         &[
             "Audio File…",
+            "Paint Image to Audio…",
             "MIDI File…",
             "MusicXML Score…",
             "Guitar Pro…",
@@ -927,7 +928,7 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
             .any(|t| t.regions.iter().any(|r| !r.notes.is_empty())),
         "Undo History…" => true,
         // File > Import > Audio File…: any audio file the engine can read.
-        "Audio File…" => true,
+        "Audio File…" | "Paint Image to Audio…" => true,
         // File > Import > Other Projects…: imports a GarageBand bundle's audio.
         "Other Projects…" => true,
         // File > Import > MusicXML / Guitar Pro / Hydrogen Song: any file the readers accept.
@@ -1704,6 +1705,7 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         }
         "MIDI File…" => s.midi_cmd = Some(crate::midi_file::MidiCmd::Import),
         "Audio File…" => s.import_audio_cmd = true,
+        "Paint Image to Audio…" => s.inkwave.pick = true,
         "MusicXML Score…" => s.import_cmd = Some(crate::score_import::ImportCmd::MusicXml),
         "Guitar Pro…" => s.import_cmd = Some(crate::score_import::ImportCmd::GuitarPro),
         "Hydrogen Song…" => s.import_cmd = Some(crate::score_import::ImportCmd::Hydrogen),
@@ -2390,6 +2392,7 @@ mod tests {
                         s.export_xml_cmd,
                         s.open_band_cmd,
                         s.import_cmd,
+                        s.inkwave.pick,
                     ),
                 ),
                 (
