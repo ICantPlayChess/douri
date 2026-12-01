@@ -5,6 +5,7 @@ use crate::daw_knob::{self, DawKnobConfig, DawKnobStyle};
 use crate::i18n::tr;
 use crate::model::{Note, Project, Region, TrackKind};
 use crate::piano_tools::{self, Tool as PianoTool};
+use crate::snap_grid::{self, NoteGrid};
 use crate::tracks_area::{self, Snap};
 use crate::{theme, Bottom, UiState};
 use egui::{pos2, vec2, Align2, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
@@ -29,6 +30,7 @@ enum Tool {
 
 struct Drag {
     anchor: Pos2,
+    snap_anchor: f32,
     notes: Vec<(usize, Note)>,
     resize: bool,
 }
@@ -119,28 +121,18 @@ impl AriaDock {
         self.active = None;
         self.reset_notes();
     }
-
-    pub fn is_pinned(&self, p: &Project) -> bool {
-        !self.linked && self.target(p).is_some()
-    }
 }
 
 pub fn route(p: &Project, s: &mut UiState) {
     let current = aria_track::selected(p, s);
+    let active = aria_track::active_track(p, s).map(|track| (track, current));
     let dock = &mut s.aria_dock;
-    let active = p
-        .tracks
-        .get(p.selected_track)
-        .filter(|track| track.kind == TrackKind::Aria)
-        .map(|_| (p.selected_track, s.tracks.selected));
-    if active != dock.active {
-        if active.is_some() {
-            s.bottom = Bottom::Aria;
-        } else if s.bottom == Bottom::Aria && dock.linked {
-            s.bottom = Bottom::PianoRoll;
-        }
-        dock.active = active;
+    if active.is_some() && active != dock.active {
+        s.bottom = Bottom::Aria;
+    } else if active.is_none() && s.bottom == Bottom::Aria {
+        s.bottom = Bottom::PianoRoll;
     }
+    dock.active = active;
     if (dock.linked || dock.target(p).is_none()) && dock.target != current {
         dock.target = current;
         dock.reset_notes();
@@ -198,7 +190,10 @@ fn tab(ui: &Ui, label: &str, rect: Rect, selected: bool) -> bool {
     response.clicked()
 }
 
-pub fn tab_from_piano(ui: &Ui, area: Rect, s: &mut UiState) {
+pub fn tab_from_piano(ui: &Ui, area: Rect, p: &Project, s: &mut UiState) {
+    if aria_track::active_track(p, s).is_none() {
+        return;
+    }
     let (label, rect) = tab_rects(ui, area)[2];
     if tab(ui, label, rect, false) {
         s.bottom = Bottom::Aria;
@@ -296,74 +291,83 @@ fn inspector(
                 }
             });
             ui.separator();
-            ui.label(tr("Voicebank"));
-            egui::ComboBox::from_id_salt("bank")
-                .width(ui.available_width())
-                .selected_text(bank_name)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(part.voicebank.is_none(), tr("No Voicebank"))
-                        .clicked()
-                    {
-                        action = InspectorAction::Bank(None);
-                    }
-                    for (path, bank) in state.banks() {
-                        let active = part.voicebank.as_deref() == Some(path);
-                        if ui
-                            .selectable_label(active, &bank.name)
-                            .on_hover_text(path.display().to_string())
-                            .clicked()
-                        {
-                            action = InspectorAction::Bank(Some(path.to_path_buf()));
-                        }
-                    }
-                });
-            ui.label(tr("Voice Color"));
-            let colors = bank.map(|bank| bank.colors()).unwrap_or_default();
-            let voice = &mut part.settings.voice_color;
-            ui.add_enabled_ui(!colors.is_empty(), |ui| {
-                egui::ComboBox::from_id_salt("voice_color")
-                    .width(ui.available_width())
-                    .selected_text(if voice.is_empty() {
-                        tr("Default")
-                    } else {
-                        voice.as_str()
-                    })
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(voice.is_empty(), tr("Default"))
-                            .clicked()
-                            && !voice.is_empty()
-                        {
-                            voice.clear();
-                            *changed = true;
-                        }
-                        for color in colors.into_iter().filter(|color| !color.is_empty()) {
-                            if ui.selectable_label(*voice == color, color).clicked()
-                                && *voice != color
+            let width = (ui.available_width() * 0.52).max(65.0);
+            egui::Grid::new("vocal_choices")
+                .num_columns(2)
+                .spacing(vec2(8.0, 4.0))
+                .show(ui, |ui| {
+                    ui.label(tr("Voicebank"));
+                    egui::ComboBox::from_id_salt("bank")
+                        .width(width)
+                        .selected_text(bank_name)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(part.voicebank.is_none(), tr("No Voicebank"))
+                                .clicked()
                             {
-                                *voice = color.into();
-                                *changed = true;
+                                action = InspectorAction::Bank(None);
                             }
-                        }
+                            for (path, bank) in state.banks() {
+                                let active = part.voicebank.as_deref() == Some(path);
+                                if ui
+                                    .selectable_label(active, &bank.name)
+                                    .on_hover_text(path.display().to_string())
+                                    .clicked()
+                                {
+                                    action = InspectorAction::Bank(Some(path.to_path_buf()));
+                                }
+                            }
+                        });
+                    ui.end_row();
+                    ui.label(tr("Voice Color"));
+                    let colors = bank.map(|bank| bank.colors()).unwrap_or_default();
+                    let voice = &mut part.settings.voice_color;
+                    ui.add_enabled_ui(!colors.is_empty(), |ui| {
+                        egui::ComboBox::from_id_salt("voice_color")
+                            .width(width)
+                            .selected_text(if voice.is_empty() {
+                                tr("Default")
+                            } else {
+                                voice.as_str()
+                            })
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(voice.is_empty(), tr("Default"))
+                                    .clicked()
+                                    && !voice.is_empty()
+                                {
+                                    voice.clear();
+                                    *changed = true;
+                                }
+                                for color in colors {
+                                    if ui.selectable_label(*voice == color, color).clicked()
+                                        && *voice != color
+                                    {
+                                        *voice = color.into();
+                                        *changed = true;
+                                    }
+                                }
+                            });
                     });
-            });
-            ui.label(tr("Phonemizer"));
-            let mode = &mut part.settings.phonemizer;
-            egui::ComboBox::from_id_salt("phonemizer")
-                .width(ui.available_width())
-                .selected_text(phonemizer_label(*mode))
-                .show_ui(ui, |ui| {
-                    for value in [
-                        Phonemizer::Auto,
-                        Phonemizer::JaVcv,
-                        Phonemizer::JaCvvc,
-                        Phonemizer::EnArpasing,
-                    ] {
-                        *changed |= ui
-                            .selectable_value(mode, value, phonemizer_label(value))
-                            .changed();
-                    }
+                    ui.end_row();
+                    ui.label(tr("Phonemizer"));
+                    let mode = &mut part.settings.phonemizer;
+                    egui::ComboBox::from_id_salt("phonemizer")
+                        .width(width)
+                        .selected_text(phonemizer_label(*mode))
+                        .show_ui(ui, |ui| {
+                            for value in [
+                                Phonemizer::Auto,
+                                Phonemizer::JaVcv,
+                                Phonemizer::JaCvvc,
+                                Phonemizer::EnArpasing,
+                            ] {
+                                *changed |= ui
+                                    .selectable_value(mode, value, phonemizer_label(value))
+                                    .changed();
+                            }
+                        });
+                    ui.end_row();
                 });
             ui.label(tr("Batch Lyrics"));
             ui.horizontal(|ui| {
@@ -379,7 +383,7 @@ fn inspector(
             ui.separator();
             for (row, params) in Parameter::EXPRESSION.chunks_exact(2).enumerate() {
                 let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 67.0), Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 84.0), Sense::hover());
                 let g = ui.painter_at(rect);
                 for (col, &param) in params.iter().enumerate() {
                     let i = row * 2 + col;
@@ -419,6 +423,7 @@ fn inspector(
                         edits[i] = Some(result.value);
                     }
                 }
+                ui.add_space(6.0);
             }
         });
     for (i, value) in edits
@@ -453,7 +458,13 @@ struct Actions {
     undo: Option<crate::undo::UndoCmd>,
 }
 
-fn toolbar(ui: &mut Ui, dock: &mut AriaDock, snap: &mut Snap, undo: (bool, bool)) -> Actions {
+fn toolbar(
+    ui: &mut Ui,
+    dock: &mut AriaDock,
+    snap: &mut Snap,
+    grid: &mut snap_grid::Grid,
+    undo: (bool, bool),
+) -> Actions {
     let mut actions = Actions::default();
     egui::Frame::new()
         .fill(theme::SUB_TOOLBAR_BG)
@@ -556,16 +567,39 @@ fn toolbar(ui: &mut Ui, dock: &mut AriaDock, snap: &mut Snap, undo: (bool, bool)
                         dock.catch_jump = dock.catch;
                     }
                 });
-                egui::ComboBox::from_id_salt("aria_snap")
-                    .selected_text(snap.label())
-                    .width(85.0)
-                    .show_ui(ui, |ui| {
-                        for mode in Snap::ALL {
-                            ui.selectable_value(snap, mode, mode.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text(tr("Snap:"));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.toggle_value(&mut grid.on, tr("Snap to Grid"));
+                    ui.label(tr("Snap:"));
+                    egui::ComboBox::from_id_salt("aria_snap")
+                        .selected_text(snap.label())
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for mode in Snap::ALL {
+                                ui.selectable_value(snap, mode, mode.label());
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("aria_grid_division")
+                        .selected_text(snap_grid::division_label(grid.division))
+                        .width(49.0)
+                        .show_ui(ui, |ui| {
+                            for division in snap_grid::DIVISIONS {
+                                if ui
+                                    .selectable_value(
+                                        &mut grid.division,
+                                        division,
+                                        snap_grid::division_label(division),
+                                    )
+                                    .changed()
+                                {
+                                    *snap = Snap::Division;
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr("Grid Division"));
+                });
+                ui.separator();
                 ui.style_mut().spacing.slider_width = 62.0;
                 ui.add(
                     egui::Slider::new(&mut dock.beat_px, 12.0..=400.0)
@@ -580,78 +614,102 @@ fn toolbar(ui: &mut Ui, dock: &mut AriaDock, snap: &mut Snap, undo: (bool, bool)
     actions
 }
 
-fn note_text(ui: &mut Ui, note: &mut Note) -> bool {
-    let mut changed = false;
-    for (label, field) in [
-        (tr("Lyric"), &mut note.lyric),
-        (tr("Phoneme"), &mut note.phoneme),
-    ] {
-        ui.label(label);
-        let mut text = field.as_str().to_owned();
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .desired_width(67.0)
-                .hint_text(label),
-        );
-        if response.changed() {
-            *field = crate::lyrics::Lyric::new(&text);
-            changed = true;
+fn note_property(ui: &mut Ui, label: &str, width: f32, control: Option<impl egui::Widget>) -> bool {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.set_width(width);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(label)
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            )
+            .truncate(),
+        )
+        .on_hover_text(label);
+        if let Some(control) = control {
+            ui.add_sized(vec2(width, 20.0), control).changed()
+        } else {
+            ui.add_sized(
+                vec2(width, 20.0),
+                egui::Label::new(egui::RichText::new("--").color(theme::TEXT_MUTED)),
+            );
+            false
         }
-    }
-    changed
+    })
+    .inner
 }
 
 fn note_strip(ui: &mut Ui, note: Option<&mut Note>, len: f32) -> bool {
     let mut changed = false;
+    let enabled = note.is_some();
+    let mut placeholder = Note::default();
+    let note = note.unwrap_or(&mut placeholder);
     egui::Frame::new()
         .fill(theme::CARD_BG)
-        .inner_margin(egui::Margin::symmetric(6, 3))
+        .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
+            let text_width = ((ui.available_width() - 365.0) * 0.5).clamp(75.0, 145.0);
+            ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if let Some(note) = note {
-                    let mut end = note.start + note.len;
-                    let start_max = (len - note.len).max(0.0);
-                    let mut number = |name, field: &mut f32, low, high| {
-                        ui.label(name);
-                        ui.add(
+                let mut number = |label, field: &mut f32, min, max| {
+                    note_property(
+                        ui,
+                        label,
+                        60.0,
+                        enabled.then(|| {
                             egui::DragValue::new(field)
-                                .range(low..=high)
+                                .range(min..=max)
                                 .clamp_existing_to_range(false)
                                 .speed(0.02)
-                                .max_decimals(3),
-                        )
-                        .changed()
-                    };
-                    if number(tr("Start"), &mut note.start, 0.0, start_max) {
+                                .max_decimals(3)
+                        }),
+                    )
+                };
+                let start_max = (len - note.len).max(0.0);
+                changed |= number(tr("Start"), &mut note.start, 0.0, start_max);
+                let mut end = note.start + note.len;
+                let end_min = note.start + MIN_NOTE;
+                if number(tr("End"), &mut end, end_min, len.max(end_min)) {
+                    note.len = end - note.start;
+                    changed = true;
+                }
+                let length_max = (len - note.start).max(MIN_NOTE);
+                changed |= number(tr("Length"), &mut note.len, MIN_NOTE, length_max);
+                changed |= note_property(
+                    ui,
+                    tr("Pitch"),
+                    62.0,
+                    enabled.then(|| egui::DragValue::new(&mut note.pitch).range(0..=127)),
+                );
+                changed |= note_property(
+                    ui,
+                    tr("Velocity"),
+                    68.0,
+                    enabled.then(|| {
+                        egui::DragValue::new(&mut note.vel)
+                            .range(1..=127)
+                            .clamp_existing_to_range(false)
+                    }),
+                );
+                for (label, field) in [
+                    (tr("Lyric"), &mut note.lyric),
+                    (tr("Phoneme"), &mut note.phoneme),
+                ] {
+                    let mut text = field.as_str().to_owned();
+                    if note_property(
+                        ui,
+                        label,
+                        text_width,
+                        enabled.then(|| {
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(text_width)
+                                .char_limit(crate::aria_voice::MAX_LYRIC_CHARS)
+                        }),
+                    ) {
+                        *field = crate::lyrics::Lyric::new(&text);
                         changed = true;
-                        end = note.start + note.len;
                     }
-                    let end_min = note.start + MIN_NOTE;
-                    if number(tr("End"), &mut end, end_min, len.max(end_min)) {
-                        note.len = end - note.start;
-                        changed = true;
-                    }
-                    changed |= number(
-                        tr("Length"),
-                        &mut note.len,
-                        MIN_NOTE,
-                        (len - note.start).max(MIN_NOTE),
-                    );
-                    ui.label(tr("Pitch"));
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut note.pitch).range(0..=127))
-                        .changed();
-                    ui.label(tr("Velocity"));
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut note.vel)
-                                .range(1..=127)
-                                .clamp_existing_to_range(false),
-                        )
-                        .changed();
-                    changed |= note_text(ui, note);
-                } else {
-                    ui.colored_label(theme::TEXT_MUTED, tr("Select a Note"));
                 }
             });
         });
@@ -666,7 +724,7 @@ struct Grid<'a> {
     top_pitch: f32,
     origin: f64,
     length: f32,
-    snap: f32,
+    snap: NoteGrid<'a>,
     tempo: &'a prowave_engine::TempoMap,
 }
 
@@ -688,7 +746,7 @@ impl Grid<'_> {
     }
 
     fn quantize(&self, beat: f32) -> f32 {
-        tracks_area::snap_to(f64::from(beat), f64::from(self.snap)) as f32
+        self.snap.nearest(beat)
     }
 
     fn seconds(&self, beat: f32) -> f64 {
@@ -726,7 +784,7 @@ fn add_note(region: &mut Region, grid: &Grid<'_>, pos: Pos2) -> Option<usize> {
     let i = region.notes.len();
     region.notes.push(Note {
         start,
-        len: (0.5_f32.max(grid.snap)).min(grid.length - start),
+        len: (0.5_f32.max(grid.snap.next(start) - start)).min(grid.length - start),
         pitch: grid.pitch(pos.y).round().clamp(0.0, 127.0) as u8,
         vel: 100,
         lyric: crate::lyrics::Lyric::new("a"),
@@ -856,10 +914,16 @@ fn grid_input(ui: &Ui, grid: &Grid<'_>, region: &mut Region, dock: &mut AriaDock
                         dock.select(i, false);
                     }
                     let resize = grid.note_rect(region.notes[i]).right() - anchor.x < 6.0;
+                    let note = region.notes[i];
                     dock.drag = Some(Drag {
                         anchor,
+                        snap_anchor: if resize {
+                            note.start + note.len
+                        } else {
+                            note.start
+                        },
                         notes: if resize {
-                            vec![(i, region.notes[i])]
+                            vec![(i, note)]
                         } else {
                             dock.selected
                                 .iter()
@@ -873,9 +937,11 @@ fn grid_input(ui: &Ui, grid: &Grid<'_>, region: &mut Region, dock: &mut AriaDock
             Tool::Pencil => {
                 if let Some(i) = start_note.or_else(|| add_note(region, grid, anchor)) {
                     dock.select(i, false);
+                    let note = region.notes[i];
                     dock.drag = Some(Drag {
                         anchor,
-                        notes: vec![(i, region.notes[i])],
+                        snap_anchor: note.start + note.len,
+                        notes: vec![(i, note)],
                         resize: true,
                     });
                     changed |= start_note.is_none();
@@ -886,6 +952,7 @@ fn grid_input(ui: &Ui, grid: &Grid<'_>, region: &mut Region, dock: &mut AriaDock
                     dock.select(i, false);
                     dock.drag = Some(Drag {
                         anchor,
+                        snap_anchor: region.notes[i].start,
                         notes: vec![(i, region.notes[i])],
                         resize: false,
                     });
@@ -905,7 +972,11 @@ fn grid_input(ui: &Ui, grid: &Grid<'_>, region: &mut Region, dock: &mut AriaDock
             curve_point(region, i, Parameter::PitchBend, grid, pos.x, cents);
             changed = true;
         } else {
-            let beats = grid.quantize((pos.x - drag.anchor.x) / grid.beat_px);
+            let beats = grid.snap.drag_delta(
+                drag.snap_anchor,
+                (pos.x - drag.anchor.x) / grid.beat_px,
+                false,
+            );
             let semitones = ((drag.anchor.y - pos.y) / grid.key_h).round() as i16;
             let min_beat = drag
                 .notes
@@ -1023,24 +1094,15 @@ fn paint_notes(
         let fill = if note.mute {
             theme::CARD_BG
         } else if selected {
-            theme::ACCENT_BLUE
+            theme::ACCENT_BLUE.lerp_to_gamma(theme::CANVAS_BG, 0.26)
         } else {
-            theme::ACCENT_VIOLET.gamma_multiply(0.60)
+            theme::ACCENT_VIOLET.lerp_to_gamma(theme::CANVAS_BG, 0.42)
         };
         g.rect_filled(rect, 3, fill);
         if selected {
             g.rect_stroke(rect, 3, Stroke::new(1.0, theme::TEXT), StrokeKind::Inside);
         }
-        let pitch = crate::aria_voice::midi_name(note.pitch);
-        let octave = match middle_c {
-            crate::project_settings::MiddleCDisplay::C4LogicApple => 0,
-            crate::project_settings::MiddleCDisplay::C3YamahaRoland => 1,
-        };
-        let suffix = (i32::from(note.pitch) / 12 - 1).to_string();
-        let pitch = pitch.strip_suffix(&suffix).map_or_else(
-            || pitch.clone(),
-            |p| format!("{}{}", p, i32::from(note.pitch) / 12 - 1 - octave),
-        );
+        let pitch = crate::piano_roll::key_label(i32::from(note.pitch), middle_c);
         let lyric = note.lyric.as_str();
         let phoneme = note.phoneme.as_str();
         let text = match (lyric.is_empty(), phoneme.is_empty()) {
@@ -1248,28 +1310,27 @@ fn paint_grid(
     let label_stride = ((last_bar - first_bar) / f64::from((ruler.width() / 32.0).max(1.0)))
         .ceil()
         .max(1.0);
-    let mut bar = (first_bar / label_stride).floor() * label_stride;
-    let step = f64::from(grid.snap).max(0.25);
-    if step as f32 * grid.beat_px >= 8.0 {
-        let mut beat = (start / step).ceil() * step;
-        while beat <= end {
-            let x = grid.x((beat - grid.origin) as f32);
-            g.vline(x, grid.rect.y_range(), hairline);
-            beat += step;
+    for bar in p.bars_in(start, end) {
+        let len = f64::from(bar.num.max(1)) * bar.unit;
+        let step = grid.snap.step(len, bar.unit);
+        if step as f32 * grid.beat_px >= 8.0 {
+            for i in 1..(len / step).ceil() as usize {
+                let x = grid.x((bar.start - grid.origin + step * i as f64) as f32);
+                g.vline(x, grid.rect.y_range(), hairline);
+            }
         }
-    }
-    while bar <= last_bar {
-        let x = grid.x((p.bar_to_beats(bar) - grid.origin) as f32);
+        let x = grid.x((bar.start - grid.origin) as f32);
         g.vline(x, grid.rect.y_range(), theme::BORDER_STROKE);
         r.vline(x, ruler.y_range(), theme::BORDER_STROKE);
-        r.text(
-            pos2(x + 4.0, ruler.center().y),
-            Align2::LEFT_CENTER,
-            format!("{}", bar as u64 + 1),
-            FontId::proportional(11.0),
-            theme::TEXT_MUTED,
-        );
-        bar += label_stride;
+        if bar.bar0 % label_stride as u32 == 0 {
+            r.text(
+                pos2(x + 4.0, ruler.center().y),
+                Align2::LEFT_CENTER,
+                format!("{}", bar.bar0 + 1),
+                FontId::proportional(11.0),
+                theme::TEXT_MUTED,
+            );
+        }
     }
 }
 
@@ -1315,6 +1376,7 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
     let region = &p.tracks[target.0].regions[target.1];
     let origin = p.region_start_beats(region);
     let tempo = p.tempo_map();
+    let sigs = p.sigs().to_owned();
     let dock = &mut s.aria_dock;
     let (area, _) = ui.allocate_exact_size(ui.available_size().max(vec2(1.0, 1.0)), Sense::hover());
     let left = area.left() + area.width().min(48.0) * 0.99;
@@ -1374,7 +1436,6 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
     center = center.clamp(half_rows - 0.5, 127.5 - half_rows);
     dock.center_pitch = Some(center);
     dock.scroll = dock.scroll.clamp(0.0, max_scroll);
-    let at = origin + f64::from(dock.scroll / dock.beat_px);
     let grid = Grid {
         rect,
         beat_px: dock.beat_px,
@@ -1383,12 +1444,13 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
         top_pitch: center + half_rows,
         origin,
         length,
-        snap: tracks_area::snap_step(
-            s.tracks.snap,
-            dock.beat_px,
-            p.bar_len_at(at),
-            p.beat_unit_at(at),
-        ) as f32,
+        snap: NoteGrid {
+            sigs: sigs.as_ref(),
+            settings: s.tracks.grid,
+            mode: s.tracks.snap,
+            beat_px: dock.beat_px,
+            origin,
+        },
         tempo: &tempo,
     };
     paint_grid(ui, &grid, keys, ruler, p, s.app_settings.display_middle_c);
@@ -1427,11 +1489,22 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
     paint_notes(ui, &grid, dock, region, s.app_settings.display_middle_c);
     changed |= inline_text(ui, &grid, dock, region);
     let header = Rect::from_min_max(
-        pos2(area.left(), grid_bottom),
+        pos2(keys.right(), grid_bottom),
         pos2(area.right(), lane.top()),
     );
     ui.painter_at(header)
         .rect_filled(header, 0, theme::SUB_TOOLBAR_BG);
+    let lane_keys = Rect::from_min_max(
+        pos2(keys.left(), grid_bottom),
+        pos2(keys.right(), lane.bottom()),
+    );
+    let lane_chrome = ui.painter_at(lane_keys);
+    lane_chrome.rect_filled(lane_keys, 0, theme::CHROME_BG);
+    lane_chrome.vline(
+        lane_keys.right() - 1.0,
+        lane_keys.y_range(),
+        theme::BORDER_STROKE,
+    );
     let mut header_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt("expression_header")
@@ -1476,21 +1549,37 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
             s.bottom = Bottom::PianoRoll;
         }
     }
-    s.piano_focus = ui.rect_contains_pointer(area);
+    s.note_editor_hovered(ui, area);
     let Some(target) = s.aria_dock.target(p) else {
+        note_strip(ui, None, 0.0);
+        let create = aria_track::active_track(p, s).map(|_| tr("+ Create Aria Region"));
+        let setup = tr("Import / Setup…");
         ui.vertical_centered(|ui| {
             ui.add_space(16.0);
             ui.label(tr("Select an Aria region to edit its notes."));
-            if p.tracks
-                .get(p.selected_track)
-                .is_some_and(|track| track.kind == TrackKind::Aria)
-                && ui.button(tr("Create Region")).clicked()
-            {
-                aria_track::create_region(p, s);
-            }
-            if ui.button(tr("Import / Setup…")).clicked() {
-                s.aria.open = true;
-            }
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let spacing = ui.spacing();
+            let width = create
+                .into_iter()
+                .chain([setup])
+                .map(|label| {
+                    ui.painter()
+                        .layout_no_wrap(label.into(), font.clone(), theme::TEXT)
+                        .size()
+                        .x
+                        + 2.0 * spacing.button_padding.x
+                })
+                .sum::<f32>()
+                + create.map_or(0.0, |_| spacing.item_spacing.x);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - width) * 0.5).max(0.0));
+                if create.is_some_and(|label| ui.button(label).clicked()) {
+                    aria_track::create_region(p, s);
+                }
+                if ui.button(setup).clicked() {
+                    s.aria.open = true;
+                }
+            });
         });
         return;
     };
@@ -1511,7 +1600,13 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     {
         dock.drag = None;
     }
-    let mut actions = toolbar(ui, dock, &mut s.tracks.snap, (s.can_undo, s.can_redo));
+    let mut actions = toolbar(
+        ui,
+        dock,
+        &mut s.tracks.snap,
+        &mut s.tracks.grid,
+        (s.can_undo, s.can_redo),
+    );
     if s.piano_focus && !ui.ctx().egui_wants_keyboard_input() {
         ui.input_mut(|input| {
             actions.delete |= input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
@@ -1611,31 +1706,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aria_dock_opens_on_track_selection_and_keeps_an_unlinked_region() {
+    fn aria_dock_opens_only_in_a_vocal_context_even_when_unlinked() {
         let mut project = Project::empty();
         let vocal = project.add_track(TrackKind::Aria);
         let midi = project.add_track(TrackKind::Instrument);
         project.selected_track = vocal;
         project.position_beats = 4.0;
         let mut ui = UiState::new();
-        aria_track::create_region(&mut project, &mut ui);
+        route(&project, &mut ui);
+        assert!(ui.bottom == Bottom::Aria);
+        assert_eq!(ui.aria_dock.target(&project), None);
+        assert_eq!(
+            aria_track::create_region(&mut project, &mut ui),
+            Some((vocal, 0))
+        );
         assert_eq!(project.tracks[vocal].regions[0].start_bar, 2.0);
         route(&project, &mut ui);
         assert!(ui.bottom == Bottom::Aria);
         assert_eq!(ui.aria_dock.target(&project), Some((vocal, 0)));
         ui.aria_dock.linked = false;
         project.selected_track = midi;
-        tracks_area::sync_bottom_editor_to_track(
-            &project,
-            &mut ui.bottom,
-            &mut ui.score_tab,
-            midi,
-            ui.aria_dock.is_pinned(&project),
-        );
+        ui.tracks.clear_selection();
+        route(&project, &mut ui);
+        assert!(ui.bottom == Bottom::PianoRoll);
+        assert_eq!(aria_track::active_track(&project, &ui), None);
+        assert_eq!(ui.aria_dock.target(&project), Some((vocal, 0)));
+        ui.tracks.select_only(vocal, 0);
         route(&project, &mut ui);
         assert!(ui.bottom == Bottom::Aria);
-        assert_eq!(ui.aria_dock.target(&project), Some((vocal, 0)));
         ui.aria_dock.linked = true;
+        ui.tracks.clear_selection();
         route(&project, &mut ui);
         assert_eq!(ui.aria_dock.target(&project), None);
     }

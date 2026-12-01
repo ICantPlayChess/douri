@@ -144,7 +144,8 @@ pub fn midi_name(pitch: u8) -> String {
     )
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct Resampler {
     pub executable: Option<PathBuf>,
     pub flags: String,
@@ -197,6 +198,7 @@ impl VoiceColor {
 struct CharacterConfig {
     name: Option<String>,
     author: Option<String>,
+    version: Option<serde_json::Value>,
     image: Option<String>,
     portrait: Option<String>,
     text_file_encoding: Option<String>,
@@ -207,6 +209,7 @@ struct CharacterConfig {
 pub struct Voicebank {
     pub name: String,
     pub author: String,
+    pub version: String,
     pub image: Option<PathBuf>,
     subbanks: Vec<VoiceColor>,
     aliases: BTreeMap<String, OtoEntry>,
@@ -241,6 +244,7 @@ impl Voicebank {
                 .to_string_lossy()
                 .into_owned(),
             author: String::new(),
+            version: String::new(),
             image: None,
             subbanks: config.subbanks.unwrap_or_default(),
             aliases: BTreeMap::new(),
@@ -257,6 +261,7 @@ impl Voicebank {
                 match key.trim().to_ascii_lowercase().as_str() {
                     "name" if !value.is_empty() => bank.name = value.to_owned(),
                     "author" => bank.author = value.to_owned(),
+                    "version" => bank.version = value.to_owned(),
                     "image" if !value.is_empty() => {
                         bank.image = relative_asset(value).map(|p| root.join(p))
                     }
@@ -269,6 +274,11 @@ impl Voicebank {
         }
         if let Some(author) = config.author {
             bank.author = author;
+        }
+        match config.version {
+            Some(serde_json::Value::String(value)) => bank.version = value,
+            Some(serde_json::Value::Number(value)) => bank.version = value.to_string(),
+            _ => {}
         }
         if let Some(image) = config.portrait.or(config.image) {
             bank.image = relative_asset(&image).map(|p| root.join(p));
@@ -316,6 +326,37 @@ impl Voicebank {
 
     pub fn aliases(&self) -> impl ExactSizeIterator<Item = &str> {
         self.aliases.keys().map(String::as_str)
+    }
+
+    pub fn subbank_count(&self) -> usize {
+        self.subbanks
+            .iter()
+            .map(|bank| {
+                (
+                    bank.color.as_deref().unwrap_or_default(),
+                    bank.prefix.as_deref().unwrap_or_default(),
+                    bank.suffix.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    pub fn preview_note(&self) -> Result<AriaNote, String> {
+        let alias = ["a", "あ", "- a", "- あ"]
+            .into_iter()
+            .find(|v| self.aliases.contains_key(*v))
+            .or_else(|| self.aliases().next())
+            .ok_or("voicebank has no previewable alias")?;
+        Ok(AriaNote {
+            duration: 0.65,
+            pitch: 60,
+            velocity: 90,
+            lyric: alias.into(),
+            phoneme: alias.into(),
+            tempo: 120.0,
+            ..AriaNote::default()
+        })
     }
 
     pub fn colors(&self) -> BTreeSet<&str> {

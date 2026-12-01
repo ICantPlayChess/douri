@@ -3,18 +3,20 @@
 //! the note grid.
 //!
 //! Works today: select (click, Shift-click, marquee), move (time and pitch, with Snap),
-//! resize from the right edge, create (click), drag-select, delete (Del or right-click), keyboard nudging, Time Quantize
+//! resize from either edge, create with the pencil, audition in note order, drag-select, delete
+//! (Del or right-click), Time Quantize
 //! with Strength and Swing, Scale Quantize, velocity editing, zoom and scrolling. Edits go to
 //! the project and reach the engine when the mouse is released. Score, Step Sequencer and
 //! Smart Tempo are not implemented yet and show dimmed.
 use crate::i18n::{tr, trf};
 use crate::model::{Note, Project, TrackKind};
 use crate::note_edit::{self, NoteHitZone, GRIDS, MODES, ROOTS};
-use crate::tracks_area::{snap_step, snap_to, Snap};
+use crate::snap_grid::{self, NoteGrid};
+use crate::tracks_area::Snap;
 use crate::widgets::{
     back_chevron, menu_title, popup_button, slider_h, todo_item, BLUE, BTN_BG, TEXT, TEXT_DIM,
 };
-use crate::UiState;
+use crate::{theme, UiState};
 use egui::{
     pos2, vec2, Align2, Color32, FontId, Key, Painter, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, Ui,
@@ -28,6 +30,7 @@ const RULER_H: f32 = 22.0;
 const REGION_H: f32 = 18.0;
 const SB_H: f32 = 12.0;
 const VEL_H: f32 = 72.0;
+const MIN_NOTE: f32 = snap_grid::TICK as f32;
 
 const PANEL_BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x1a);
 const TOOLBAR_BG: Color32 = Color32::from_rgb(0x22, 0x22, 0x25);
@@ -103,14 +106,18 @@ enum Drag {
     Move {
         anchor_beat: f32,
         anchor_pitch: i32,
+        primary: usize,
+        start: f32,
         orig: Vec<(usize, f32, u8)>,
     },
     ResizeRight {
         anchor_beat: f32,
+        end: f32,
         orig: Vec<(usize, f32)>,
     },
     ResizeLeft {
         anchor_beat: f32,
+        start: f32,
         orig: Vec<(usize, f32, f32)>,
     },
     Marquee {
@@ -139,6 +146,7 @@ pub struct PianoView {
     pub(crate) scale_root: Option<u8>,
     pub(crate) scale_mode: usize,
     new_velocity: u8,
+    snap_relative: bool,
     drag: Drag,
     centered_for: Option<(usize, usize)>,
     /// Edits waiting for the mouse to be released before the engine song is rebuilt.
@@ -173,6 +181,7 @@ impl Default for PianoView {
             scale_root: None,
             scale_mode: 0,
             new_velocity: 100,
+            snap_relative: false,
             drag: Drag::None,
             centered_for: None,
             dirty: false,
@@ -203,28 +212,46 @@ fn audition(
     *held = pitch;
 }
 
-/// The bars that start between `from` and `to` (beats from the region's start `origin`), as
-/// (beats from `origin`, 0-based bar number).
-fn bar_starts(p: &Project, origin: f64, from: f32, to: f32) -> Vec<(f64, u32)> {
-    p.bars_in(origin + from as f64, origin + to as f64)
-        .into_iter()
-        .map(|b| (b.start - origin, b.bar0))
-        .filter(|(rel, _)| *rel >= from as f64 - 1e-9)
-        .collect()
+fn audition_step(notes: &[Note], selected: Option<usize>, forward: bool) -> Option<usize> {
+    let mut order: Vec<_> = (0..notes.len()).collect();
+    order.sort_by(|&a, &b| {
+        notes[a]
+            .start
+            .total_cmp(&notes[b].start)
+            .then_with(|| notes[a].pitch.cmp(&notes[b].pitch))
+    });
+    let step = selected.and_then(|i| order.iter().position(|&j| j == i));
+    match (step, forward) {
+        (None, true) => order.first().copied(),
+        (None, false) => order.last().copied(),
+        (Some(i), true) => order.get(i + 1).copied(),
+        (Some(i), false) => i.checked_sub(1).map(|j| order[j]),
+    }
 }
 
-/// Snap step in beats for the Piano Roll. Smart follows the zoom, like Logic's; when zoomed
-/// out it falls back to the signature's beat (an eighth in 6/8).
-fn piano_step(snap: Snap, beat_px: f32, beats_per_bar: f64, beat_unit: f64) -> f32 {
-    match snap {
-        Snap::Smart => match beat_px {
-            x if x >= 160.0 => 0.0625,
-            x if x >= 80.0 => 0.125,
-            x if x >= 24.0 => 0.25,
-            _ => beat_unit as f32,
-        },
-        other => snap_step(other, beat_px, beats_per_bar, beat_unit) as f32,
+fn pencil_note(
+    v: &PianoView,
+    snap: NoteGrid<'_>,
+    beat: f32,
+    pitch: i32,
+    region_len: f32,
+) -> Option<Note> {
+    if v.tool != Tool::Pencil || !(0.0..region_len).contains(&beat) {
+        return None;
     }
+    let start = snap.floor(beat).max(0.0);
+    let end = if snap.settings.free(snap.mode) {
+        start + GRIDS[v.grid].1
+    } else {
+        snap.next(start)
+    };
+    Some(Note {
+        start,
+        len: (end.min(region_len) - start).max(MIN_NOTE),
+        pitch: pitch as u8,
+        vel: v.new_velocity,
+        ..Note::default()
+    })
 }
 
 /// Pixels a page-follow leaves between the view's left edge and the playhead.
@@ -272,12 +299,23 @@ pub(crate) fn is_black(pitch: i32) -> bool {
 }
 
 /// Octave naming respecting Project Settings > Appearance > Display Middle C.
-pub(crate) fn c_label_for(pitch: i32, middle_c: crate::project_settings::MiddleCDisplay) -> String {
+pub(crate) fn key_label(pitch: i32, middle_c: crate::project_settings::MiddleCDisplay) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
     let offset = match middle_c {
         crate::project_settings::MiddleCDisplay::C4LogicApple => 1,
         crate::project_settings::MiddleCDisplay::C3YamahaRoland => 2,
     };
-    format!("C{}", pitch / 12 - offset)
+    format!(
+        "{}{}",
+        NAMES[pitch.rem_euclid(12) as usize],
+        pitch.div_euclid(12) - offset
+    )
+}
+
+pub(crate) fn c_label_for(pitch: i32, middle_c: crate::project_settings::MiddleCDisplay) -> String {
+    key_label(pitch, middle_c)
 }
 
 /// The region the editor shows: the selected MIDI region, else the first one of the track.
@@ -360,11 +398,13 @@ fn toolbar(
     bar: Rect,
     v: &mut PianoView,
     has_sel: bool,
-    snap: &mut Snap,
+    grid: (&mut Snap, &mut snap_grid::Grid),
+    settings: &mut crate::project_settings::AppSettings,
     act: &mut Actions,
 ) {
     const NS: &str = "piano_toolbar";
     const BUTTON_GAP: f32 = 6.0;
+    let (snap, grid) = grid;
     let g = ui.painter_at(bar);
     g.rect_filled(bar, 0.0, TOOLBAR_BG);
     g.line_segment(
@@ -460,6 +500,12 @@ fn toolbar(
             ui.close();
         }
         todo_item(ui, tr("Note Colors"));
+        if ui
+            .checkbox(&mut settings.piano_key_names, tr("Show Note Names on Keys"))
+            .changed()
+        {
+            settings.save();
+        }
     });
 
     // Tool buttons: Pointer / Pencil (shortcuts: Esc and P).
@@ -551,12 +597,31 @@ fn toolbar(
     let snap_r = Rect::from_min_size(pos2(snap_left, cy - 10.0), vec2(snap_width, 20.0));
     let resp = popup_button(ui, &g, snap_r, uid("snap"), snap.label());
     egui::Popup::menu(&resp).show(|ui| {
+        ui.checkbox(&mut grid.on, tr("Snap to Grid"));
+        ui.separator();
         for m in Snap::ALL {
             if ui.selectable_label(*snap == m, m.label()).clicked() {
                 *snap = m;
                 ui.close();
             }
         }
+        ui.menu_button(tr("Grid Division"), |ui| {
+            for division in snap_grid::DIVISIONS {
+                if ui
+                    .selectable_value(
+                        &mut grid.division,
+                        division,
+                        snap_grid::division_label(division),
+                    )
+                    .clicked()
+                {
+                    *snap = Snap::Division;
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        ui.checkbox(&mut v.snap_relative, tr("Snap Notes to Relative Value"));
     });
     g.galley(
         pos2(snap_r.left() - BUTTON_GAP, cy) - vec2(snap_label.size().x, snap_label.size().y / 2.0),
@@ -593,6 +658,7 @@ fn small_q(ui: &Ui, g: &Painter, r: Rect, key: &str, enabled: bool) -> bool {
 
 pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     let area = ui.available_rect_before_wrap();
+    let hovered = s.note_editor_hovered(ui, area);
     ui.allocate_rect(area, Sense::hover());
     let g = ui.painter_at(area);
     g.rect_filled(area, 0.0, PANEL_BG);
@@ -620,9 +686,6 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         }
     }
     if active == 1 {
-        s.piano_focus = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|pt| area.contains(pt));
         let body = Rect::from_min_max(pos2(area.left(), tab_bar.bottom()), area.max);
         let ti = p.selected_track.min(p.tracks.len().saturating_sub(1));
         let ri = region.map(|(_, r)| r);
@@ -635,11 +698,6 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         vec2(area.width(), TOOLBAR_H),
     );
     let body = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
-    let hovered = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|pt| area.contains(pt));
-    s.piano_focus = hovered;
-
     let has_sel = !s.piano.selected.is_empty();
     let mut act = Actions {
         delete: false,
@@ -651,9 +709,15 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         can_redo: s.can_redo,
         undo: None,
     };
-    let mut snap = s.tracks.snap;
-    toolbar(ui, bar, &mut s.piano, has_sel, &mut snap, &mut act);
-    s.tracks.snap = snap;
+    toolbar(
+        ui,
+        bar,
+        &mut s.piano,
+        has_sel,
+        (&mut s.tracks.snap, &mut s.tracks.grid),
+        &mut s.app_settings,
+        &mut act,
+    );
     if let Some(preset) = act.transform {
         s.transform.open_with(preset);
     }
@@ -740,7 +804,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     let origin = p.region_start_beats(&p.tracks[ti].regions[ri]);
     // The bar and beat length where the region starts (the grid draws every bar on its own).
     let bpb = p.bar_len_at(origin);
-    let unit = p.beat_unit_at(origin);
+    let sigs = p.sigs().to_owned();
     let (region_name, start_bar, len_beats) = {
         let r = &p.tracks[ti].regions[ri];
         (r.name.clone(), r.start_bar, p.region_len_beats(r) as f32)
@@ -977,12 +1041,16 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     let beat_at = |x: f32| (x - grid.left() + scroll_x) / beat_px;
     let pitch_at =
         |y: f32| (127 - ((y - grid.top() + scroll_y) / key_h).floor() as i32).clamp(0, 127);
-    let step = piano_step(s.tracks.snap, beat_px, bpb, unit);
-    let bars = bar_starts(
-        p,
+    let snap = NoteGrid {
+        sigs: sigs.as_ref(),
+        settings: s.tracks.grid,
+        mode: s.tracks.snap,
+        beat_px,
         origin,
-        scroll_x / beat_px,
-        (scroll_x + grid.width()) / beat_px,
+    };
+    let bars = snap.sigs.bars_in(
+        origin + f64::from(scroll_x / beat_px),
+        origin + f64::from((scroll_x + grid.width()) / beat_px),
     );
 
     // Ruler interaction: click & drag scrubs playhead with snapping (or free-scrub with Alt)
@@ -995,17 +1063,14 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     }
     if ruler_resp.clicked() || ruler_resp.dragged() {
         if let Some(pt) = ruler_resp.interact_pointer_pos() {
-            let raw_beat = (origin as f32 + beat_at(pt.x)).max(0.0);
+            let raw = beat_at(pt.x);
             let alt = ui.input(|i| i.modifiers.alt);
-            let scrub_beat = if alt {
-                raw_beat
-            } else {
-                snap_to(raw_beat as f64, step as f64) as f32
-            };
+            let scrub_beat =
+                (origin + f64::from(if alt { raw } else { snap.nearest(raw) })).max(0.0);
             if ruler_resp.dragged() {
-                crate::tracks_area::update_playhead_drag(p, scrub_beat as f64);
+                crate::tracks_area::update_playhead_drag(p, scrub_beat);
             } else {
-                p.position_beats = scrub_beat as f64;
+                p.position_beats = scrub_beat;
             }
             v.dirty = true;
         }
@@ -1038,32 +1103,22 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
             );
         }
     }
-    let first = (scroll_x / beat_px).floor() as i32;
-    let last = ((scroll_x + grid.width()) / beat_px).ceil() as i32;
-    let sub = (step < 1.0 && step * beat_px >= 8.0).then_some(step);
-    for b in first..=last {
-        let bx = x_of(b as f32);
-        gg.line_segment(
-            [pos2(bx, grid.top()), pos2(bx, grid.bottom())],
-            Stroke::new(1.0, Color32::from_gray(0x3a)),
-        );
-        if let Some(st) = sub {
-            let mut k = st;
-            while k < 1.0 {
-                let sx = x_of(b as f32 + k);
-                gg.line_segment(
-                    [pos2(sx, grid.top()), pos2(sx, grid.bottom())],
-                    Stroke::new(1.0, Color32::from_gray(0x33)),
-                );
-                k += st;
-            }
+    for bar in &bars {
+        let len = f64::from(bar.num.max(1)) * bar.unit;
+        let step = snap.step(len, bar.unit);
+        let step = if step * f64::from(beat_px) >= 8.0 {
+            step
+        } else {
+            bar.unit
+        };
+        for i in 1..(len / step).ceil() as usize {
+            let x = x_of((bar.start - origin + i as f64 * step) as f32);
+            gg.vline(x, grid.y_range(), Stroke::new(1.0, theme::GRID_LINE));
         }
-    }
-    for &(rel, _) in &bars {
-        let bx = x_of(rel as f32);
-        gg.line_segment(
-            [pos2(bx, grid.top()), pos2(bx, grid.bottom())],
-            Stroke::new(1.0, Color32::from_gray(0x58)),
+        gg.vline(
+            x_of((bar.start - origin) as f32),
+            grid.y_range(),
+            theme::BORDER_STROKE,
         );
     }
     // Outside the region: dim.
@@ -1132,17 +1187,6 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
             }
         }
     }
-    if let Drag::Create { index } = v.drag {
-        if down_now {
-            if let (Some(n), Some(pt)) = (notes.get_mut(index), hover) {
-                let len = snap_to((beat_at(pt.x) - n.start) as f64, step as f64) as f32;
-                n.len = len.max(step.max(0.0625));
-            }
-        } else {
-            v.drag = Drag::None;
-            v.dirty = true;
-        }
-    }
     if resp.drag_started_by(egui::PointerButton::Primary) && !matches!(v.drag, Drag::Create { .. })
     {
         let origin = ui.input(|i| i.pointer.press_origin());
@@ -1169,12 +1213,14 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                         NoteHitZone::RightEdge => {
                             v.drag = Drag::ResizeRight {
                                 anchor_beat: beat,
+                                end: notes[i].start + notes[i].len,
                                 orig: v.selected.iter().map(|&k| (k, notes[k].len)).collect(),
                             };
                         }
                         NoteHitZone::LeftEdge => {
                             v.drag = Drag::ResizeLeft {
                                 anchor_beat: beat,
+                                start: notes[i].start,
                                 orig: v
                                     .selected
                                     .iter()
@@ -1183,12 +1229,17 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                             };
                         }
                         NoteHitZone::Body => {
+                            let start = notes[i].start;
+                            let mut primary = i;
                             // If Alt is held, duplicate selected notes before moving
                             if alt {
                                 let mut new_indices = Vec::new();
                                 for &k in &v.selected {
                                     let copy = notes[k].clone();
                                     notes.push(copy);
+                                    if k == i {
+                                        primary = notes.len() - 1;
+                                    }
                                     new_indices.push(notes.len() - 1);
                                 }
                                 v.selected = new_indices;
@@ -1196,6 +1247,8 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                             v.drag = Drag::Move {
                                 anchor_beat: beat,
                                 anchor_pitch: pitch,
+                                primary,
+                                start,
                                 orig: v
                                     .selected
                                     .iter()
@@ -1205,33 +1258,22 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                         }
                     }
                 }
-                None if v.tool == Tool::Pencil && beat >= 0.0 => {
-                    let start = (beat / step).floor() * step;
-                    notes.push(Note {
-                        start,
-                        len: step.max(0.0625),
-                        pitch: pitch as u8,
-                        vel: v.new_velocity,
-                        ..Default::default()
-                    });
-                    let index = notes.len() - 1;
-                    v.selected = vec![index];
-                    v.drag = Drag::Create { index };
-                    audition(
-                        &mut s.audition,
-                        &mut v.held,
-                        Some(pitch as u8),
-                        v.new_velocity,
-                        track_u8,
-                    );
-                    v.release_at = None;
-                    v.dirty = true;
-                }
                 None => {
-                    if !shift {
-                        v.selected.clear();
+                    if let Some(n) = pencil_note(v, snap, beat, pitch, len_beats).filter(|_| !shift)
+                    {
+                        let index = notes.len();
+                        notes.push(n);
+                        v.selected = vec![index];
+                        v.drag = Drag::Create { index };
+                        audition(&mut s.audition, &mut v.held, Some(n.pitch), n.vel, track_u8);
+                        v.release_at = None;
+                        v.dirty = true;
+                    } else {
+                        if !shift {
+                            v.selected.clear();
+                        }
+                        v.drag = Drag::Marquee { from: pt };
                     }
-                    v.drag = Drag::Marquee { from: pt };
                 }
             }
         }
@@ -1243,26 +1285,42 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                 Drag::Move {
                     anchor_beat,
                     anchor_pitch,
+                    start,
                     orig,
+                    primary,
                 } => {
-                    let delta = snap_to((beat - anchor_beat) as f64, step as f64) as f32;
+                    let min_start = orig.iter().map(|note| note.1).fold(f32::INFINITY, f32::min);
+                    let delta = snap
+                        .drag_delta(*start, beat - anchor_beat, v.snap_relative)
+                        .max(-min_start);
                     let dp = pitch - anchor_pitch;
                     for &(i, start, pc) in orig {
-                        notes[i].start = (start + delta).max(0.0);
+                        notes[i].start = start + delta;
                         notes[i].pitch = (pc as i32 + dp).clamp(0, 127) as u8;
                     }
+                    let n = &notes[*primary];
+                    audition(&mut s.audition, &mut v.held, Some(n.pitch), n.vel, track_u8);
                 }
-                Drag::ResizeRight { anchor_beat, orig } => {
-                    let delta = snap_to((beat - anchor_beat) as f64, step as f64) as f32;
+                Drag::ResizeRight {
+                    anchor_beat,
+                    end,
+                    orig,
+                } => {
+                    let delta = snap.drag_delta(*end, beat - anchor_beat, v.snap_relative);
                     for &(i, len) in orig {
-                        notes[i].len = (len + delta).max(0.0625);
+                        notes[i].len = (len + delta).max(MIN_NOTE.min(len));
                     }
                 }
-                Drag::ResizeLeft { anchor_beat, orig } => {
-                    let delta = snap_to((beat - anchor_beat) as f64, step as f64) as f32;
+                Drag::ResizeLeft {
+                    anchor_beat,
+                    start,
+                    orig,
+                } => {
+                    let delta = snap.drag_delta(*start, beat - anchor_beat, v.snap_relative);
                     for &(i, start, len) in orig {
                         let end = start + len;
-                        let new_start = (start + delta).clamp(0.0, end - 0.0625);
+                        let new_start =
+                            (start + delta).clamp(0.0, (end - MIN_NOTE.min(len)).max(0.0));
                         notes[i].start = new_start;
                         notes[i].len = end - new_start;
                     }
@@ -1273,19 +1331,16 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                 }
                 Drag::Create { index } => {
                     if let Some(n) = notes.get_mut(*index) {
-                        n.len = (snap_to((beat - n.start) as f64, step as f64) as f32)
-                            .max(step.max(0.0625));
+                        let end = snap.nearest(beat).min(len_beats);
+                        let shortest = if snap.settings.free(snap.mode) {
+                            MIN_NOTE
+                        } else {
+                            (snap.next(n.start).min(len_beats) - n.start).max(MIN_NOTE)
+                        };
+                        n.len = (end - n.start).max(shortest);
                     }
                 }
                 Drag::None => {}
-            }
-            if let Drag::Move {
-                orig, anchor_pitch, ..
-            } = &v.drag
-            {
-                let first = orig.first().map(|o| o.2 as i32).unwrap_or(0);
-                let now_pitch = (first + pitch - anchor_pitch).clamp(0, 127) as u8;
-                audition(&mut s.audition, &mut v.held, Some(now_pitch), 100, track_u8);
             }
         }
     }
@@ -1301,7 +1356,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         }
         v.drag = Drag::None;
     }
-    if resp.clicked() {
+    if resp.clicked() && !down_now {
         if let Some(pt) = resp.interact_pointer_pos() {
             match note_edit::hit_note(notes, beat_at(pt.x), pitch_at(pt.y) as u8, 0.0) {
                 Some((i, _)) if shift => {
@@ -1322,28 +1377,16 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                     );
                     v.release_at = Some(now + 0.25);
                 }
-                // A click (press and release without dragging) on empty space creates a note.
                 None if !shift => {
                     let (beat, pitch) = (beat_at(pt.x), pitch_at(pt.y));
-                    if beat >= 0.0 {
-                        let start = (beat / step).floor() * step;
-                        notes.push(Note {
-                            start,
-                            len: step.max(0.0625),
-                            pitch: pitch as u8,
-                            vel: v.new_velocity,
-                            ..Default::default()
-                        });
+                    if let Some(n) = pencil_note(v, snap, beat, pitch, len_beats) {
+                        notes.push(n);
                         v.selected = vec![notes.len() - 1];
-                        audition(
-                            &mut s.audition,
-                            &mut v.held,
-                            Some(pitch as u8),
-                            v.new_velocity,
-                            track_u8,
-                        );
+                        audition(&mut s.audition, &mut v.held, Some(n.pitch), n.vel, track_u8);
                         v.release_at = Some(now + 0.25);
                         v.dirty = true;
+                    } else {
+                        v.selected.clear();
                     }
                 }
                 None => {}
@@ -1400,16 +1443,36 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
 
     // ---- Keyboard (only while the pointer is over the editor)
     if hovered && !ui.ctx().egui_wants_keyboard_input() {
-        let (del, all, q, up, down, left, right, big) = ui.input(|i| {
+        let (del, all, q, audition_direction, nudge) = ui.input_mut(|i| {
+            let modifiers = i.modifiers;
+            let arrows = [
+                Key::ArrowUp,
+                Key::ArrowDown,
+                Key::ArrowLeft,
+                Key::ArrowRight,
+            ];
+            let [up, down, left, right] = if modifiers.is_none()
+                || (modifiers.alt && !modifiers.command && !modifiers.ctrl)
+            {
+                arrows.map(|key| i.consume_key(modifiers, key))
+            } else {
+                [false; 4]
+            };
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
                 i.modifiers.command && i.key_pressed(Key::A),
                 !i.modifiers.command && i.key_pressed(Key::Q),
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-                i.modifiers.shift,
+                if modifiers.is_none() && (right || up) {
+                    Some(true)
+                } else if modifiers.is_none() && (left || down) {
+                    Some(false)
+                } else {
+                    None
+                },
+                modifiers.alt.then_some((
+                    (up as i32 - down as i32) * if modifiers.shift { 12 } else { 1 },
+                    right as i32 - left as i32,
+                )),
             )
         });
         if ui.input(|i| i.key_pressed(Key::P) && !i.modifiers.command) {
@@ -1421,14 +1484,35 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         act.delete |= del;
         act.select_all |= all;
         act.quantize |= q;
-        let dp = (up as i32 - down as i32) * if big { 12 } else { 1 };
-        let dt = (right as i32 - left as i32) as f32 * step;
-        if (dp != 0 || dt != 0.0) && !v.selected.is_empty() {
-            for &i in &v.selected {
-                notes[i].pitch = (notes[i].pitch as i32 + dp).clamp(0, 127) as u8;
-                notes[i].start = (notes[i].start + dt).max(0.0);
+        if let Some(forward) = audition_direction {
+            if let Some(i) = audition_step(notes, v.selected.last().copied(), forward) {
+                let n = &notes[i];
+                v.selected = vec![i];
+                audition(&mut s.audition, &mut v.held, None, 0, track_u8);
+                audition(&mut s.audition, &mut v.held, Some(n.pitch), n.vel, track_u8);
+                v.release_at = Some(now + 0.25);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
             }
-            v.dirty = true;
+        } else if let Some((pitch_delta, time_delta)) = nudge {
+            if (pitch_delta != 0 || time_delta != 0) && !v.selected.is_empty() {
+                for &i in &v.selected {
+                    let n = &mut notes[i];
+                    n.pitch = (i32::from(n.pitch) + pitch_delta).clamp(0, 127) as u8;
+                    if time_delta != 0 {
+                        let at = origin + f64::from(n.start);
+                        let step = snap.step(snap.sigs.bar_len_at(at), snap.sigs.beat_unit_at(at));
+                        n.start = (n.start
+                            + snap.drag_delta(
+                                n.start,
+                                time_delta as f32 * step as f32,
+                                v.snap_relative,
+                            ))
+                        .max(0.0);
+                    }
+                }
+                v.dirty = true;
+            }
         }
     }
     if act.select_all {
@@ -1743,13 +1827,19 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
                 Color32::from_rgba_unmultiplied(0x2f, 0x6f, 0xd8, 200),
             );
         }
-        if pitch % 12 == 0 {
+        if pitch % 12 == 0 || s.app_settings.piano_key_names {
+            let black = is_black(pitch);
+            let inset = if black { KEYS_W * 0.38 + 4.0 } else { 8.0 };
             gk.text(
-                pos2(keys.right() - 4.0, y + key_h / 2.0),
+                pos2(keys.right() - inset, y + key_h / 2.0),
                 Align2::RIGHT_CENTER,
-                c_label_for(pitch, s.app_settings.display_middle_c),
-                FontId::proportional(9.5),
-                Color32::from_gray(0x30),
+                key_label(pitch, s.app_settings.display_middle_c),
+                FontId::proportional(key_h.clamp(6.0, 10.0)),
+                if black || v.held == Some(pitch as u8) {
+                    theme::TEXT
+                } else {
+                    theme::INK
+                },
             );
         }
     }
@@ -1783,6 +1873,28 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         gg.rect_filled(r, 1.5, fill);
         gg.rect_stroke(r, 1.5, Stroke::new(1.0, edge), StrokeKind::Inside);
     }
+    if let Drag::Move { primary, .. } = v.drag {
+        if let (Some(note), Some(pointer)) = (notes.get(primary), hover) {
+            let galley = gg.layout_no_wrap(
+                key_label(i32::from(note.pitch), s.app_settings.display_middle_c),
+                FontId::proportional(12.0),
+                theme::TEXT,
+            );
+            let size = galley.size() + vec2(12.0, 6.0);
+            let pos = (pointer + vec2(12.0, 12.0))
+                .min(grid.max - size)
+                .max(grid.min);
+            let tag = Rect::from_min_size(pos, size);
+            gg.rect(
+                tag,
+                4,
+                theme::CHROME_BG,
+                theme::BORDER_STROKE,
+                StrokeKind::Inside,
+            );
+            gg.galley(pos + vec2(6.0, 3.0), galley, theme::TEXT);
+        }
+    }
     if let Drag::Marquee { from } = &v.drag {
         if let Some(now) = ui.input(|i| i.pointer.hover_pos()) {
             let r = Rect::from_two_pos(*from, now);
@@ -1814,8 +1926,8 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
             Stroke::new(1.0, Color32::from_gray(0x36)),
         );
     }
-    for &(rel, _) in &bars {
-        let bx = x_of(rel as f32);
+    for bar in &bars {
+        let bx = x_of((bar.start - origin) as f32);
         gv.line_segment(
             [pos2(bx, vel_rect.top()), pos2(bx, vel_rect.bottom())],
             Stroke::new(1.0, Color32::from_gray(0x44)),
@@ -1871,8 +1983,9 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
         .into_iter()
         .find(|n| *n as f32 * bpb as f32 * beat_px >= 36.0)
         .unwrap_or(32);
-    for &(rel, bar0) in &bars {
-        let x = x_of(rel as f32);
+    for bar in &bars {
+        let bar0 = bar.bar0;
+        let x = x_of((bar.start - origin) as f32);
         gr.line_segment(
             [pos2(x, ruler.top() + 3.0), pos2(x, ruler.bottom())],
             Stroke::new(1.0, Color32::from_gray(0x78)),
@@ -1948,11 +2061,11 @@ fn _reserved_i18n() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_test::Harness;
 
     #[test]
     fn catch_has_its_own_hit_target_after_the_tools() {
         use crate::i18n::{self, Lang};
-        use crate::ui_test::Harness;
 
         let previous = i18n::current();
         for (lang, width) in [(Lang::En, 950.0), (Lang::De, 800.0)] {
@@ -1984,11 +2097,130 @@ mod tests {
     }
 
     #[test]
-    fn zoomed_out_smart_snap_uses_the_signature_beat() {
-        assert_eq!(piano_step(Snap::Smart, 10.0, 4.0, 1.0), 1.0);
-        assert_eq!(piano_step(Snap::Smart, 10.0, 3.0, 0.5), 0.5);
-        assert_eq!(piano_step(Snap::Smart, 100.0, 3.0, 0.5), 0.125);
-        assert_eq!(piano_step(Snap::Beat, 100.0, 3.0, 0.5), 0.5);
+    fn pointer_deselects_instead_of_adding_notes_to_blank_space() {
+        let (mut p, mut s, mut h, ti) = roll();
+        let pt = grid_rect(&h).left_center() + vec2(44.0, 0.0);
+        h.click(pt, |ui| show(ui, &mut p, &mut s));
+        assert!(p.tracks[ti].regions[0].notes.is_empty());
+        h.time_passes(0.5);
+        h.key(Key::P, |ui| show(ui, &mut p, &mut s));
+        h.click(pt, |ui| show(ui, &mut p, &mut s));
+        assert_eq!(p.tracks[ti].regions[0].notes.len(), 1);
+        h.key(Key::Escape, |ui| show(ui, &mut p, &mut s));
+        h.click(pt + vec2(0.0, 45.0), |ui| show(ui, &mut p, &mut s));
+        assert_eq!(p.tracks[ti].regions[0].notes.len(), 1);
+        assert!(s.piano.selected.is_empty());
+    }
+
+    #[test]
+    fn dragging_off_grid_notes_obeys_the_project_bar_grid_and_snap_toggle() {
+        for (snap_on, relative, expected) in
+            [(true, false, 3.0), (true, true, 4.4), (false, false, 2.57)]
+        {
+            let (mut p, mut s, mut h, ti) = roll();
+            let r = &mut p.tracks[ti].regions[0];
+            r.start_bar = 1.25;
+            r.len_bars = 3.0;
+            r.notes.push(Note {
+                start: 0.4,
+                len: 0.5,
+                pitch: 60,
+                vel: 80,
+                ..Note::default()
+            });
+            s.tracks.grid.on = snap_on;
+            s.tracks.snap = Snap::Bar;
+            s.piano.snap_relative = relative;
+            h.settle(|ui| show(ui, &mut p, &mut s));
+            let grid = grid_rect(&h);
+            let v = &s.piano;
+            let pt = grid.min + vec2(0.65 * v.beat_px - v.scroll_x, 67.5 * v.key_h - v.scroll_y);
+            let dx = 2.17 * v.beat_px;
+            h.drag(
+                &[pt, pt + vec2(dx * 0.5, 0.0), pt + vec2(dx, 0.0)],
+                egui::PointerButton::Primary,
+                |ui| {
+                    show(ui, &mut p, &mut s);
+                },
+            );
+            let start = p.tracks[ti].regions[0].notes[0].start;
+            assert!(
+                (start - expected).abs() < 0.001,
+                "Snap {snap_on}, relative {relative}: {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn arrows_audition_in_start_order_and_retrigger_the_same_pitch() {
+        let (mut p, mut s, mut h, ti) = roll();
+        let notes =
+            [(2.0, 64, 100), (0.0, 60, 72), (1.0, 60, 84)].map(|(start, pitch, vel)| Note {
+                start,
+                pitch,
+                vel,
+                len: 0.5,
+                ..Note::default()
+            });
+        p.tracks[ti].regions[0].notes = notes.to_vec();
+        s.bottom = crate::Bottom::PianoRoll;
+        let pt = grid_rect(&h).center();
+        for (key, i, previous) in [
+            (Key::ArrowRight, 1, None),
+            (Key::ArrowRight, 2, Some(60)),
+            (Key::ArrowUp, 0, Some(60)),
+            (Key::ArrowLeft, 2, Some(64)),
+        ] {
+            h.frame(
+                vec![
+                    egui::Event::PointerMoved(pt),
+                    egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    crate::key_commands::begin_frame(&ctx);
+                    s.refresh_note_editor_focus(&ctx);
+                    assert!(s.piano_focus);
+                    crate::key_commands::handle(&ctx, &mut p, &mut s);
+                    show(ui, &mut p, &mut s);
+                },
+            );
+            assert_eq!(p.selected_track, ti);
+            assert_eq!(s.piano.selected, [i]);
+            let mut expected: Vec<_> = previous
+                .into_iter()
+                .map(|pitch| Audition::Off { pitch })
+                .collect();
+            expected.push(Audition::On {
+                pitch: notes[i].pitch,
+                vel: notes[i].vel,
+                track: ti as u16,
+            });
+            assert_eq!(std::mem::take(&mut s.audition), expected);
+        }
+        assert_eq!(p.tracks[ti].regions[0].notes, notes);
+    }
+
+    fn roll() -> (Project, UiState, Harness, usize) {
+        let mut p = Project::empty();
+        let ti = p.add_track(TrackKind::Instrument);
+        let ri = p.add_empty_region(ti, 1.0).unwrap();
+        p.selected_track = ti;
+        let mut s = UiState::new();
+        s.tracks.select_only(ti, ri);
+        let mut h = Harness::new(1160.0, 510.0);
+        h.settle(|ui| show(ui, &mut p, &mut s));
+        (p, s, h, ti)
+    }
+
+    fn grid_rect(h: &Harness) -> Rect {
+        h.ctx.read_response(id("grid")).unwrap().rect
     }
 
     #[test]

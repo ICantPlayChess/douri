@@ -808,21 +808,6 @@ pub(crate) fn overlaps_another(p: &Project, ti: usize, ri: usize) -> bool {
     })
 }
 
-/// Snap step in beats (quarter notes) for the current setting and zoom. `beat_px` is pixels
-/// per quarter note; `beat_unit` is the signature's beat in quarter notes (0.5 in 6/8), so
-/// Beat snaps to eighths in x/8 as in Logic. Divisions stay 16th notes.
-pub(crate) fn snap_step(snap: Snap, beat_px: f32, beats_per_bar: f64, beat_unit: f64) -> f64 {
-    match snap {
-        Snap::Smart if beat_px >= 48.0 => 0.25,
-        Snap::Smart if beat_px * beat_unit as f32 >= 12.0 => beat_unit,
-        Snap::Smart => beats_per_bar,
-        Snap::Bar => beats_per_bar,
-        Snap::Beat => beat_unit,
-        Snap::Division => 0.25,
-        Snap::Ticks => 1.0 / 960.0,
-    }
-}
-
 pub(crate) fn snap_to(b: f64, step: f64) -> f64 {
     (b / step).round() * step
 }
@@ -3065,9 +3050,8 @@ pub(crate) fn sync_bottom_editor_to_track(
     bottom: &mut crate::Bottom,
     score_tab: &mut bool,
     ti: usize,
-    aria_pinned: bool,
 ) {
-    if ti >= p.tracks.len() || (*bottom == crate::Bottom::Aria && aria_pinned) {
+    if ti >= p.tracks.len() {
         return;
     }
     let track = &p.tracks[ti];
@@ -3645,13 +3629,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
         if let Some(pt) = lane_resp.interact_pointer_pos() {
             if let Some(row) = row_at(&rows, pt.y - lanes.top() + scroll_y) {
                 p.selected_track = row;
-                sync_bottom_editor_to_track(
-                    p,
-                    &mut s.bottom,
-                    &mut s.score_tab,
-                    row,
-                    s.aria_dock.is_pinned(p),
-                );
+                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, row);
                 if context_click(&lane_resp) {
                     v.lane_menu = Some((
                         row,
@@ -3848,13 +3826,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
             if selects && resp.clicked() && ui.input(|i| i.modifiers.shift || i.modifiers.command) {
                 v.toggle(ti, ri);
                 p.selected_track = ti;
-                sync_bottom_editor_to_track(
-                    p,
-                    &mut s.bottom,
-                    &mut s.score_tab,
-                    ti,
-                    s.aria_dock.is_pinned(p),
-                );
+                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, ti);
             } else if (selects && resp.clicked())
                 || (resp.drag_started_by(egui::PointerButton::Primary)
                     && !matches!(tool, TrackTool::Marquee | TrackTool::Solo))
@@ -3866,13 +3838,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
                     v.make_primary(ti, ri);
                 }
                 p.selected_track = ti;
-                sync_bottom_editor_to_track(
-                    p,
-                    &mut s.bottom,
-                    &mut s.score_tab,
-                    ti,
-                    s.aria_dock.is_pinned(p),
-                );
+                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, ti);
             }
             if resp.double_clicked() {
                 if p.tracks[ti].kind != TrackKind::Audio {
@@ -4848,13 +4814,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
             let how = crate::track_selection::Click::from_mods(ui.input(|i| i.modifiers));
             crate::track_selection::click(p, v, i, how, v.show_hidden);
             if how == crate::track_selection::Click::Plain {
-                sync_bottom_editor_to_track(
-                    p,
-                    &mut s.bottom,
-                    &mut s.score_tab,
-                    i,
-                    s.aria_dock.is_pinned(p),
-                );
+                sync_bottom_editor_to_track(p, &mut s.bottom, &mut s.score_tab, i);
             }
         }
         let stackable = v.selected_tracks(p).len() >= 2;
@@ -5281,19 +5241,20 @@ mod row_tests {
 
     #[test]
     fn beat_snap_follows_the_signature_beat() {
+        let grid = crate::snap_grid::Grid::default();
         // 4/4: a beat is a quarter note, as before.
-        assert_eq!(snap_step(Snap::Beat, 20.0, 4.0, 1.0), 1.0);
-        assert_eq!(snap_step(Snap::Smart, 20.0, 4.0, 1.0), 1.0);
-        assert_eq!(snap_step(Snap::Bar, 20.0, 4.0, 1.0), 4.0);
+        assert_eq!(grid.step(Snap::Beat, 20.0, 4.0, 1.0), 1.0);
+        assert_eq!(grid.step(Snap::Smart, 20.0, 4.0, 1.0), 1.0);
+        assert_eq!(grid.step(Snap::Bar, 20.0, 4.0, 1.0), 4.0);
         // 6/8: a beat is an eighth (0.5 quarter notes), a bar 3 quarter notes.
-        assert_eq!(snap_step(Snap::Beat, 20.0, 3.0, 0.5), 0.5);
-        assert_eq!(snap_step(Snap::Bar, 20.0, 3.0, 0.5), 3.0);
+        assert_eq!(grid.step(Snap::Beat, 20.0, 3.0, 0.5), 0.5);
+        assert_eq!(grid.step(Snap::Bar, 20.0, 3.0, 0.5), 3.0);
         // Smart snaps to eighths once an eighth is at least 12 px wide, else to bars.
-        assert_eq!(snap_step(Snap::Smart, 24.0, 3.0, 0.5), 0.5);
-        assert_eq!(snap_step(Snap::Smart, 20.0, 3.0, 0.5), 3.0);
+        assert_eq!(grid.step(Snap::Smart, 24.0, 3.0, 0.5), 0.5);
+        assert_eq!(grid.step(Snap::Smart, 20.0, 3.0, 0.5), 3.0);
         // Divisions are 16th notes in any signature.
-        assert_eq!(snap_step(Snap::Division, 20.0, 3.0, 0.5), 0.25);
-        assert_eq!(snap_step(Snap::Smart, 60.0, 3.0, 0.5), 0.25);
+        assert_eq!(grid.step(Snap::Division, 20.0, 3.0, 0.5), 0.25);
+        assert_eq!(grid.step(Snap::Smart, 60.0, 3.0, 0.5), 0.25);
     }
 
     /// A 0.5 s mono 16-bit 44.1 kHz WAV: a square wave at `amp` (0..1), or silence for 0.

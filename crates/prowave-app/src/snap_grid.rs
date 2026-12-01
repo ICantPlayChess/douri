@@ -98,6 +98,59 @@ pub(crate) fn division_label(n: u16) -> String {
     format!("1/{n}")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NoteGrid<'a> {
+    pub sigs: crate::model::SigRef<'a>,
+    pub settings: Grid,
+    pub mode: Snap,
+    pub beat_px: f32,
+    pub origin: f64,
+}
+
+impl NoteGrid<'_> {
+    pub fn step(self, bar_len: f64, unit: f64) -> f64 {
+        self.settings.step(self.mode, self.beat_px, bar_len, unit)
+    }
+
+    fn align(self, beat: f32, round: fn(f64) -> f64) -> f32 {
+        let at = self.origin + f64::from(beat);
+        let snapped = if self.settings.free(self.mode) {
+            round(at / TICK) * TICK
+        } else {
+            let from = self.sigs.bar_start(at);
+            let to = self.sigs.next_bar_start(at);
+            let step = self.step(to - from, self.sigs.beat_unit_at(from));
+            (from + round((at - from) / step) * step).clamp(from, to)
+        };
+        (snapped - self.origin) as f32
+    }
+
+    pub fn nearest(self, beat: f32) -> f32 {
+        self.align(beat, f64::round)
+    }
+
+    pub fn floor(self, beat: f32) -> f32 {
+        self.align(beat, f64::floor)
+    }
+
+    pub fn next(self, beat: f32) -> f32 {
+        // Half a tick also gets past any f32 rounding on the starting line.
+        self.align(beat + TICK as f32 * 0.5, f64::ceil)
+    }
+
+    pub fn drag_delta(self, anchor: f32, pointer_delta: f32, relative: bool) -> f32 {
+        if pointer_delta == 0.0 {
+            return 0.0;
+        }
+        let aligned = if relative {
+            self.nearest(anchor)
+        } else {
+            anchor
+        };
+        self.nearest(aligned + pointer_delta) - aligned
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

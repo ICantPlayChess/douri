@@ -483,6 +483,8 @@ pub struct AppSettings {
     // MIDI
     pub midi_2_protocol: bool,
     pub display_middle_c: MiddleCDisplay,
+    #[serde(default)]
+    pub piano_key_names: bool,
     pub reset_all_notes_off: bool,
     pub reset_mod_wheel: bool,
     pub reset_pitch_bend: bool,
@@ -544,6 +546,7 @@ impl Default for AppSettings {
 
             midi_2_protocol: false,
             display_middle_c: MiddleCDisplay::C4LogicApple,
+            piano_key_names: false,
             reset_all_notes_off: true,
             reset_mod_wheel: true,
             reset_pitch_bend: true,

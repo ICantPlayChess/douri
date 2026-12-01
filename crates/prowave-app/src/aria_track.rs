@@ -3,10 +3,11 @@
 //! The editor gives the worker an [`AriaRenderJob`] snapshot and caches the finished WAV.
 //! The separation follows OpenUtau (MIT License; Copyright (c) 2014 StAkira / OpenUtau
 //! contributors). The audio callback only plays the finished file.
+use crate::aria_import::Sequence;
 use crate::aria_voice::{self, AriaNote, AriaPart, AriaRenderJob, Resampler, Voicebank};
 use crate::i18n::{tr, trf};
 use crate::model::{Note, Project, Region, TrackKind};
-use crate::{theme, UiState};
+use crate::UiState;
 use prowave_engine::AudioFile;
 use prowave_project::aria::NoteData;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -14,6 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
+
+#[path = "aria_library.rs"]
+mod library;
+#[path = "aria_manager.rs"]
+mod manager;
+pub use manager::{accept_drop, initialize, show};
 
 const SETTLE: Duration = Duration::from_millis(400);
 const MAX_RENDERS: usize = 2;
@@ -29,13 +36,13 @@ type BankLoad = Result<(Arc<Voicebank>, Option<egui::ColorImage>), String>;
 #[derive(Default)]
 pub struct AriaState {
     pub open: bool,
-    window: Option<(egui::LayerId, egui::Rect)>,
+    manager: manager::Manager,
     default_bank: Option<PathBuf>,
     banks: BTreeMap<PathBuf, BankResult>,
     loaded: BTreeSet<PathBuf>,
     portraits: HashMap<PathBuf, egui::TextureHandle>,
     scanning: Option<(PathBuf, Receiver<BankLoad>)>,
-    // Only the local file picker sets the executable; project data never does.
+    // Only explicit local choices set an executable; project data never does.
     resampler: Resampler,
     cache_dir: Option<PathBuf>,
     renders: Vec<Render>,
@@ -236,6 +243,7 @@ fn clear_sound(region: &mut Region) -> bool {
 }
 
 pub fn poll(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
+    manager::poll(ctx, p, s);
     let state = &mut s.aria;
     for track in p.tracks.iter_mut().filter(|t| t.kind == TrackKind::Aria) {
         for region in &mut track.regions {
@@ -353,65 +361,52 @@ pub fn poll(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
 }
 
 pub fn selected(p: &Project, s: &UiState) -> Option<(usize, usize)> {
-    let ti = p.selected_track;
-    let track = p.tracks.get(ti).filter(|t| t.kind == TrackKind::Aria)?;
-    s.tracks
-        .selected
-        .filter(|&(t, r)| t == ti && track.regions.get(r).is_some_and(|r| !r.is_audio()))
-        .or_else(|| {
-            let regions = track
-                .regions
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| !r.is_audio());
-            regions
-                .clone()
-                .find(|(_, r)| {
-                    p.region_start_beats(r) <= p.position_beats
-                        && p.region_end_beats(r) > p.position_beats
-                })
-                .or_else(|| regions.into_iter().next())
-                .map(|(ri, _)| (ti, ri))
-        })
+    s.tracks.selected.filter(|&(t, r)| {
+        p.tracks
+            .get(t)
+            .filter(|track| track.kind == TrackKind::Aria)
+            .and_then(|track| track.regions.get(r))
+            .is_some_and(|region| !region.is_audio())
+    })
+}
+
+pub fn active_track(p: &Project, s: &UiState) -> Option<usize> {
+    selected(p, s).map(|(ti, _)| ti).or_else(|| {
+        p.tracks
+            .get(p.selected_track)
+            .is_some_and(|t| t.kind == TrackKind::Aria)
+            .then_some(p.selected_track)
+    })
 }
 
 fn setup_target(p: &Project, s: &UiState) -> Option<(usize, usize)> {
-    if s.bottom == crate::Bottom::Aria {
+    if s.bottom == crate::Bottom::Aria && active_track(p, s).is_some() {
         s.aria_dock.target(p).or_else(|| selected(p, s))
     } else {
         selected(p, s)
     }
 }
 
-pub fn create_region(p: &mut Project, s: &mut UiState) {
-    let bar = p.beats_to_bar(p.position_beats).floor() as f32 + 1.0;
-    let ti = p.selected_track;
-    if let Some(track) = p
-        .tracks
-        .get_mut(ti)
-        .filter(|track| track.kind == TrackKind::Aria)
-    {
-        let mut region = Region::new_midi(tr("Aria"), bar, 1.0);
-        region.aria = Some(AriaPart {
-            voicebank: s.aria.default_bank.clone(),
-            ..AriaPart::default()
-        });
-        let ri = track.regions.len();
-        track.regions.push(region);
-        s.tracks.select_only(ti, ri);
-        p.song_rev += 1;
-    }
+pub fn create_region(p: &mut Project, s: &mut UiState) -> Option<(usize, usize)> {
+    let ti = active_track(p, s)?;
+    Some(new_region(p, s, ti, tr("Aria")))
 }
 
-fn choose_bank(path: PathBuf, p: &mut Project, s: &mut UiState) {
-    s.aria.banks.remove(&path);
-    s.aria.portraits.remove(&path);
-    s.aria.errors.clear();
-    s.aria.loaded.insert(path.clone());
-    s.aria.default_bank = Some(path.clone());
-    if let Some(target) = setup_target(p, s) {
-        set_bank(p, target, Some(path));
-    }
+fn new_region(p: &mut Project, s: &mut UiState, ti: usize, name: &str) -> (usize, usize) {
+    let bar = p.beats_to_bar(p.position_beats).floor() as f32 + 1.0;
+    let mut region = Region::new_midi(name, bar, 1.0);
+    region.aria = Some(AriaPart {
+        voicebank: s.aria.default_bank.clone(),
+        ..AriaPart::default()
+    });
+    let ri = p.tracks[ti].regions.len();
+    p.tracks[ti].regions.push(region);
+    p.selected_track = ti;
+    s.tracks.select_only(ti, ri);
+    s.aria_dock.forget_target();
+    s.bottom = crate::Bottom::Aria;
+    p.song_rev += 1;
+    (ti, ri)
 }
 
 pub fn set_bank(p: &mut Project, (ti, ri): (usize, usize), path: Option<PathBuf>) {
@@ -476,18 +471,15 @@ pub fn edit_data(r: &mut Region, index: usize) -> Option<&mut NoteData> {
     part.note_data.get_mut(&new_id).map(Arc::make_mut)
 }
 
-fn import_sequence(path: &Path, p: &mut Project, s: &mut UiState) {
-    let Some((ti, ri)) = setup_target(p, s) else {
-        s.status = Some(tr("Select an Aria region to edit its notes.").into());
-        return;
-    };
-    let seq = match crate::aria_import::load(path) {
-        Ok(seq) => seq,
-        Err(e) => {
-            s.status = Some(trf("Aria: cannot import sequence: {}", &[&e]));
-            return;
-        }
-    };
+fn import_sequence(seq: Sequence, path: &Path, p: &mut Project, s: &mut UiState) {
+    let (ti, ri) = setup_target(p, s).unwrap_or_else(|| {
+        let ti = active_track(p, s).unwrap_or_else(|| p.add_track(TrackKind::Aria));
+        let name = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or_else(|| tr("Aria"));
+        new_region(p, s, ti, name)
+    });
     let origin = p.region_start_beats(&p.tracks[ti].regions[ri]);
     let project = p.tempo_map();
     let source = seq.map();
@@ -497,7 +489,10 @@ fn import_sequence(path: &Path, p: &mut Project, s: &mut UiState) {
     let len_bars = (p.beats_to_bar(origin + local_at(seq.length)) - p.beats_to_bar(origin))
         .max(1.0 / 64.0) as f32;
     let region = &mut p.tracks[ti].regions[ri];
-    let part = region.aria.get_or_insert_with(AriaPart::default);
+    let part = region.aria.get_or_insert_with(|| AriaPart {
+        voicebank: s.aria.default_bank.clone(),
+        ..AriaPart::default()
+    });
     part.rendered = None;
     part.legacy_lyrics.clear();
     part.note_data.clear();
@@ -526,173 +521,11 @@ fn import_sequence(path: &Path, p: &mut Project, s: &mut UiState) {
     region.len_bars = len_bars;
     region.audio = None;
     p.song_rev += 1;
+    p.selected_track = ti;
     s.tracks.select_only(ti, ri);
     s.bottom = crate::Bottom::Aria;
-    s.aria_dock.reset_notes();
+    s.aria_dock.forget_target();
     s.status = Some(trf("Imported {} notes", &[&region.notes.len()]));
-}
-
-pub fn accept_drop(
-    ctx: &egui::Context,
-    pos: Option<egui::Pos2>,
-    path: &Path,
-    p: &mut Project,
-    s: &mut UiState,
-) -> bool {
-    if s.aria.open
-        && pos.zip(s.aria.window).is_some_and(|(pos, (layer, rect))| {
-            rect.contains(pos) && ctx.layer_id_at(pos) == Some(layer)
-        })
-    {
-        if path.is_dir() {
-            choose_bank(path.to_path_buf(), p, s);
-            return true;
-        }
-        if crate::aria_import::is_sequence(path) {
-            import_sequence(path, p, s);
-            return true;
-        }
-    }
-    false
-}
-
-fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(theme::CARD_BG)
-        .stroke(theme::BORDER_STROKE)
-        .corner_radius(8.0)
-        .inner_margin(10.0)
-}
-
-pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
-    if !s.aria.open {
-        s.aria.window = None;
-        return;
-    }
-    let target = setup_target(p, s);
-    let path = match target {
-        Some((ti, ri)) => p.tracks[ti].regions[ri]
-            .aria
-            .as_ref()
-            .and_then(|a| a.voicebank.clone()),
-        None => s.aria.default_bank.clone(),
-    };
-    let state = &mut s.aria;
-    let mut open = true;
-    let mut picked = None;
-    let mut sequence = None;
-    let window = egui::Window::new(tr("Aria"))
-        .id(egui::Id::unique("aria_voicebank"))
-        .open(&mut open)
-        .default_width(475.0)
-        .frame(
-            egui::Frame::window(&ctx.global_style())
-                .fill(theme::CHROME_BG)
-                .stroke(theme::BORDER_STROKE),
-        )
-        .show(ctx, |ui| {
-            card().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(tr("Voicebank"));
-                    if ui.button(tr("Choose Voicebank…")).clicked() {
-                        picked = rfd::FileDialog::new().pick_folder();
-                    }
-                });
-                ui.label(
-                    egui::RichText::new(tr("Drop a voicebank folder here."))
-                        .color(theme::TEXT_MUTED),
-                );
-                if let Some(path) = &path {
-                    let label = path.to_string_lossy();
-                    ui.add(egui::Label::new(label.as_ref()).truncate())
-                        .on_hover_text(label.as_ref());
-                    match state.banks.get(path) {
-                        Some(Ok(bank)) => {
-                            ui.horizontal(|ui| {
-                                if let Some(texture) = state.portraits.get(path) {
-                                    let size = texture.size_vec2();
-                                    ui.image((texture.id(), size * (72.0 / size.x.max(size.y))));
-                                }
-                                ui.vertical(|ui| {
-                                    ui.strong(&bank.name);
-                                    if !bank.author.is_empty() {
-                                        ui.label(trf("Author: {}", &[&bank.author]));
-                                    }
-                                    ui.label(trf("Phoneme aliases: {}", &[&bank.aliases().len()]));
-                                });
-                            });
-                        }
-                        Some(Err(e)) => {
-                            ui.colored_label(
-                                theme::ACCENT_AMBER,
-                                trf("Cannot read {}: {}", &[&path.display(), e]),
-                            );
-                        }
-                        None => {
-                            ui.spinner();
-                        }
-                    }
-                }
-            });
-            card().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(tr("Resampler"));
-                    if ui.button(tr("Choose Resampler…")).clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            state.resampler.executable = Some(path);
-                            state.errors.clear();
-                        }
-                    }
-                    if state.resampler.executable.is_some() && ui.button(tr("Clear")).clicked() {
-                        state.resampler.executable = None;
-                        state.errors.clear();
-                    }
-                });
-                if let Some(exe) = &state.resampler.executable {
-                    let label = exe.to_string_lossy();
-                    ui.add(egui::Label::new(label.as_ref()).truncate())
-                        .on_hover_text(label.as_ref());
-                } else {
-                    ui.label(egui::RichText::new(tr("Native PSOLA")).color(theme::TEXT_MUTED));
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.resampler.flags)
-                        .char_limit(128)
-                        .hint_text(tr("Resampler flags")),
-                );
-            });
-            card().show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(tr("Sequence"));
-                    if ui
-                        .add_enabled(target.is_some(), egui::Button::new(tr("Import Sequence…")))
-                        .clicked()
-                    {
-                        sequence = rfd::FileDialog::new()
-                            .add_filter("UST / USTX", &["ust", "ustx"])
-                            .pick_file();
-                    }
-                });
-                if let Some((ti, ri)) = target {
-                    ui.label(&p.tracks[ti].regions[ri].name);
-                } else {
-                    ui.label(tr("Select an Aria region to edit its notes."));
-                }
-            });
-        });
-    state.open = open;
-    state.window = window
-        .filter(|_| open)
-        .map(|w| (w.response.layer_id, w.response.rect));
-    if let Some(path) = picked {
-        choose_bank(path, p, s);
-    }
-    if let Some(path) = sequence {
-        import_sequence(&path, p, s);
-    }
 }
 
 #[cfg(test)]
@@ -712,6 +545,7 @@ mod tests {
             .regions
             .push(Region::new_midi("Verse", 1.0, 1.0));
         let mut s = UiState::new();
+        s.tracks.select_only(ti, 0);
         set_bank(&mut p, (ti, 0), Some(bank.path().into()));
         s.aria.cache_dir = Some(bank.path().join("cache"));
         let ust = bank.path().join("verse.ust");
@@ -722,7 +556,12 @@ mod tests {
 [#0001]\nLength=240\nLyric=a\nNoteNum=64\n[#TRACKEND]\n",
         )
         .unwrap();
-        import_sequence(&ust, &mut p, &mut s);
+        import_sequence(
+            crate::aria_import::load(&ust).unwrap(),
+            &ust,
+            &mut p,
+            &mut s,
+        );
         let r = &p.tracks[ti].regions[0];
         assert_eq!(r.notes.len(), 2);
         assert!((r.notes[1].start - 1.0).abs() < 1e-6);
@@ -757,5 +596,35 @@ mod tests {
             .as_ref()
             .is_some_and(|status| status.contains("unknown")));
         assert!(p.tracks[ti].regions[0].audio.is_none());
+    }
+
+    #[test]
+    fn sequence_import_creates_and_reveals_a_vocal_region_without_a_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let ust = temp.path().join("Verse.ust");
+        std::fs::write(
+            &ust,
+            "[#SETTING]\nTempo=120\n[#0000]\nLength=480\nLyric=a\nNoteNum=60\n[#TRACKEND]\n",
+        )
+        .unwrap();
+        let mut p = Project::empty();
+        let mut s = UiState::new();
+        p.position_beats = 4.0;
+        let count = p.tracks.len();
+        import_sequence(
+            crate::aria_import::load(&ust).unwrap(),
+            &ust,
+            &mut p,
+            &mut s,
+        );
+        assert_eq!(p.tracks.len(), count + 1);
+        assert_eq!(p.tracks[p.selected_track].kind, TrackKind::Aria);
+        let r = &p.tracks[p.selected_track].regions[0];
+        assert_eq!(r.name, "Verse");
+        assert_eq!(r.start_bar, 2.0);
+        assert_eq!(r.notes.len(), 1);
+        crate::aria_editor::route(&p, &mut s);
+        assert!(s.bottom == crate::Bottom::Aria);
+        assert_eq!(s.aria_dock.target(&p), Some((p.selected_track, 0)));
     }
 }

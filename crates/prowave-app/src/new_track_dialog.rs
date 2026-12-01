@@ -656,10 +656,9 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
 
             ui.add_space(4.0);
 
-            // Number of Tracks Row with Stepper
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Number of Tracks")
+                    egui::RichText::new(tr("Number of Tracks"))
                         .size(12.5)
                         .color(theme::TEXT),
                 );
@@ -680,27 +679,7 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
                         s.new_track.count = s.new_track.count.saturating_add(1).min(64);
                     }
 
-                    // Stepper count box
-                    let box_rect =
-                        Rect::from_min_size(ui.cursor().min - vec2(36.0, 0.0), vec2(36.0, 24.0));
-                    let painter = ui.painter();
-                    painter.rect(
-                        box_rect,
-                        4.0,
-                        theme::CARD_BG,
-                        theme::BORDER_STROKE,
-                        StrokeKind::Inside,
-                    );
-                    painter.text(
-                        box_rect.center(),
-                        Align2::CENTER_CENTER,
-                        format!("{}", s.new_track.count),
-                        FontId::monospace(13.0),
-                        theme::TEXT,
-                    );
-                    ui.allocate_exact_size(vec2(36.0, 24.0), Sense::hover());
-
-                    // Minus button
+                    let (count_rect, _) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::hover());
                     if ui
                         .add(
                             egui::Button::new(
@@ -712,6 +691,21 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState) {
                     {
                         s.new_track.count = s.new_track.count.saturating_sub(1).max(1);
                     }
+                    let painter = ui.painter();
+                    painter.rect(
+                        count_rect,
+                        4.0,
+                        theme::CARD_BG,
+                        theme::BORDER_STROKE,
+                        StrokeKind::Inside,
+                    );
+                    painter.text(
+                        count_rect.center(),
+                        Align2::CENTER_CENTER,
+                        s.new_track.count.to_string(),
+                        FontId::monospace(13.0),
+                        theme::TEXT,
+                    );
                 });
             });
 

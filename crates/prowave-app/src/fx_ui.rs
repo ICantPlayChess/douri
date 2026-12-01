@@ -77,9 +77,8 @@ fn family(kind: FxKind) -> (Family, &'static str, Color32) {
         | FxKind::FetComp
         | FxKind::VortexPulse => (Family::Dynamics, "Dynamics", DYN_AMBER),
         FxKind::Reverb | FxKind::LemonReverb => (Family::Space, "Space", SPACE_VIOLET),
-        FxKind::Delay | FxKind::Chorus | FxKind::Phaser | FxKind::LemonDelay => {
-            (Family::Time, "Time", TIME_BLUE)
-        }
+        FxKind::Delay => (Family::Time, "Time", theme::ACCENT_BLUE),
+        FxKind::Chorus | FxKind::Phaser | FxKind::LemonDelay => (Family::Time, "Time", TIME_BLUE),
         FxKind::Overdrive | FxKind::Amp | FxKind::LemonDist | FxKind::Decimator | FxKind::LoFi => {
             (Family::Drive, "Drive", DRIVE_RUST)
         }
@@ -290,7 +289,19 @@ pub fn show(ctx: &egui::Context, p: &mut Project, s: &mut UiState, meters: &Mete
                     } else if let Some((_, hist)) = &plumbline {
                         crate::plumbline_ui::face(ui, &edited, track, slot, beat, hist, &mut edits);
                     } else {
-                        visual(ui, &edited, reduction, beat, accent);
+                        let mut displayed = edited;
+                        if edited.kind == FxKind::Delay {
+                            for (param, info) in edited.kind.params().iter().enumerate() {
+                                let target = AutoTarget::Fx {
+                                    slot: slot as u8,
+                                    param: param as u8,
+                                };
+                                if let Some(norm) = track.auto.played(target, beat) {
+                                    displayed.params[param] = info.from_norm(norm);
+                                }
+                            }
+                        }
+                        visual(ui, &displayed, reduction, beat, accent);
                         ui.add_space(10.0);
                         if edited.kind == FxKind::Amp {
                             amp_faceplate(ui, &mut edited, track, slot, beat, &mut edits);
@@ -704,7 +715,7 @@ fn plugin_controls(
 }
 
 fn uses_obsidian(kind: FxKind) -> bool {
-    matches!(kind, FxKind::ChannelEq | FxKind::Plumbline)
+    matches!(kind, FxKind::ChannelEq | FxKind::Plumbline | FxKind::Delay)
 }
 
 /// The title strip: the effect's family, Bypass, Reset and any presets.
@@ -804,7 +815,7 @@ fn visual(ui: &mut Ui, insert: &Insert, reduction: f32, beat: f64, accent: Color
             transfer_curve(ui, insert.kind, &params, reduction, accent)
         }
         FxKind::MultiComp => multicomp(ui, &params, reduction, accent),
-        FxKind::Delay => tape_delay_panel(ui, &params, beat, accent),
+        FxKind::Delay => tape_delay_panel(ui, &params, accent),
         FxKind::Chorus => chorus_panel(ui, &params, accent),
         FxKind::Phaser => phaser_panel(ui, &params, beat, accent),
         FxKind::Overdrive => drive_panel(ui, &params, accent),
@@ -3311,65 +3322,55 @@ fn lemon_limiter_panel(
     });
 }
 
-/// Tape Delay: dual spinning tape reels + feedback filter readout (from `tape_delay-076.png`).
-fn tape_delay_panel(
-    ui: &mut Ui,
-    params: &[f32; prowave_engine::MAX_FX_PARAMS],
-    beat: f64,
-    accent: Color32,
-) {
-    inset(ui, 136.0, |g, rect| {
-        let time = params[0].max(1.0);
-        let fb = params[1].clamp(0.0, 0.95);
-        let tone = params[2];
-        let mix = params[4].clamp(0.0, 1.0);
-        let angle = (beat as f32 * std::f32::consts::TAU * (250.0 / time).clamp(0.2, 4.0))
-            .rem_euclid(std::f32::consts::TAU);
-        let cy = rect.center().y - 6.0;
-        let r = 34.0;
-        let left_c = pos2(rect.center().x - 86.0, cy);
-        let right_c = pos2(rect.center().x + 86.0, cy);
-        // Tape path between reels
-        g.line_segment(
-            [pos2(left_c.x, cy + r), pos2(right_c.x, cy + r)],
-            Stroke::new(1.5, accent.gamma_multiply(0.55)),
-        );
-        for c in [left_c, right_c] {
-            g.circle_filled(c, r, Color32::from_rgb(0x16, 0x17, 0x1a));
-            g.circle_stroke(c, r, Stroke::new(1.4, Color32::from_gray(0x46)));
-            g.circle_filled(c, 8.0, Color32::from_gray(0x2c));
-            for spoke in 0..3 {
-                let a = angle + spoke as f32 * (std::f32::consts::TAU / 3.0);
-                let d = vec2(a.cos(), a.sin());
-                g.line_segment(
-                    [c + d * 9.0, c + d * (r - 5.0)],
-                    Stroke::new(2.0, accent.gamma_multiply(0.75)),
-                );
-            }
+/// The first echo and its feedback repeats on a millisecond axis.
+fn tape_delay_panel(ui: &mut Ui, params: &[f32; prowave_engine::MAX_FX_PARAMS], accent: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 136.0), Sense::hover());
+    let g = ui.painter_at(rect);
+    g.rect(
+        rect,
+        8,
+        theme::CANVAS_BG,
+        theme::BORDER_STROKE,
+        StrokeKind::Inside,
+    );
+    let plot = rect.shrink2(vec2(20.0, 18.0));
+    let time = params[0].max(1.0);
+    let feedback = params[1].clamp(0.0, 1.0);
+    let mix = params[4].clamp(0.0, 1.0);
+    let span = 1500.0_f32.max(2.0 * time);
+    let baseline = plot.bottom() - 14.0;
+    g.hline(plot.x_range(), baseline, Stroke::new(1.0, theme::BORDER));
+    let mut last_label = None;
+    for n in 0..=64 {
+        let ms = time * n as f32;
+        if ms > span {
+            break;
         }
-        // Tape head block at center
-        let head = Rect::from_center_size(pos2(rect.center().x, cy + r - 4.0), vec2(32.0, 16.0));
-        g.rect_filled(head, CornerRadius::same(3), Color32::from_gray(0x28));
-        g.rect_stroke(
-            head,
-            CornerRadius::same(3),
-            Stroke::new(1.0, accent),
-            egui::StrokeKind::Inside,
-        );
-        g.text(
-            pos2(rect.left() + 12.0, rect.bottom() - 6.0),
-            Align2::LEFT_BOTTOM,
-            format!(
-                "{:.0} ms · FB {:.0}% · Cut {:.0} Hz · Mix {:.0}%",
-                time,
-                fb * 100.0,
-                tone,
-                mix * 100.0
-            ),
-            FontId::monospace(8.5),
-            DIM,
-        );
-    });
+        let strength = if n == 0 {
+            1.0 - mix
+        } else {
+            mix * feedback.powi(n - 1)
+        };
+        if n > 0 && strength < 0.01 {
+            break;
+        }
+        let x = plot.left() + ms / span * plot.width();
+        let tip = pos2(x, baseline - (baseline - plot.top()) * strength.max(0.04));
+        let color = if n == 0 { theme::TEXT_MUTED } else { accent };
+        g.line_segment([pos2(x, baseline), tip], Stroke::new(1.5, color));
+        g.circle_filled(tip, 2.5, color);
+        if last_label.is_none_or(|last| x - last >= 55.0) {
+            let label_x = x.clamp(plot.left() + 6.0, plot.right() - 6.0);
+            g.text(
+                pos2(label_x, baseline + 7.0),
+                Align2::CENTER_TOP,
+                format!("{ms:.0} ms"),
+                FontId::monospace(9.5),
+                theme::TEXT_MUTED,
+            );
+            last_label = Some(x);
+        }
+    }
 }
 
 /// Auto-Pan: dual L/R stereo modulation LFO scope (from `tremolo-260.png`).

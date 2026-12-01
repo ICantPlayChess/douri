@@ -352,8 +352,9 @@ pub struct UiState {
     pub steps: step_editor::StepView,
     /// The Pitch Editor's view of an audio region.
     pub pitch_ed: pitch_editor::PitchView,
-    /// True while the pointer is over the Piano Roll (it owns Delete/Cmd+R then).
+    /// The note editor takes precedence over region shortcuts under the pointer.
     pub piano_focus: bool,
+    piano_area: Option<(egui::LayerId, egui::Rect)>,
     /// Live notes from the Piano Roll, forwarded to the engine every frame.
     pub audition: Vec<piano_roll::Audition>,
     /// File menu command picked this frame; run by `App` once the panels are drawn.
@@ -587,6 +588,7 @@ impl UiState {
             reveal_cmd: false,
             has_path: false,
             piano_focus: false,
+            piano_area: None,
             audition: Vec::new(),
             file_cmd: None,
             ask_save: None,
@@ -660,7 +662,20 @@ impl UiState {
         self.piano = piano_roll::PianoView::default();
         self.aria_dock = aria_editor::AriaDock::default();
         self.piano_focus = false;
+        self.piano_area = None;
         self.audition.clear();
+    }
+
+    fn refresh_note_editor_focus(&mut self, ctx: &egui::Context) {
+        let area = self.piano_area.take();
+        self.piano_focus = matches!(self.bottom, Bottom::PianoRoll | Bottom::Aria)
+            && area.is_some_and(|(layer, rect)| ctx.rect_contains_pointer(layer, rect));
+    }
+
+    fn note_editor_hovered(&mut self, ui: &egui::Ui, rect: egui::Rect) -> bool {
+        self.piano_area = Some((ui.layer_id(), rect.intersect(ui.clip_rect())));
+        self.piano_focus = ui.rect_contains_pointer(rect);
+        self.piano_focus
     }
 }
 
@@ -1873,6 +1888,7 @@ impl eframe::App for App {
         if let Some(cmd) = file_commands::pressed(&ctx) {
             self.ui.file_cmd = Some(cmd);
         }
+        self.ui.refresh_note_editor_focus(&ctx);
         menus::handle_keys(&ctx, &mut self.project, &mut self.ui);
         key_commands::handle(&ctx, &mut self.project, &mut self.ui);
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -1886,7 +1902,7 @@ impl eframe::App for App {
         let over_headers = drop_pos
             .is_some_and(|pos| self.ui.tracks_headers_rect.is_some_and(|r| r.contains(pos)));
         for path in dropped {
-            if aria_track::accept_drop(&ctx, drop_pos, &path, &mut self.project, &mut self.ui) {
+            if aria_track::accept_drop(&ctx, drop_pos, &path, &mut self.ui) {
                 continue;
             }
             let is_proj = is_project_path(path.as_os_str());
@@ -2221,7 +2237,7 @@ impl eframe::App for App {
                 Bottom::PianoRoll => {
                     let area = ui.available_rect_before_wrap();
                     piano_roll::show(ui, p, s);
-                    aria_editor::tab_from_piano(ui, area, s);
+                    aria_editor::tab_from_piano(ui, area, p, s);
                 }
                 Bottom::Aria => aria_editor::show(ui, p, s),
                 Bottom::PitchEditor => pitch_editor::show(ui, p, s),
@@ -3079,6 +3095,15 @@ fn shot_mixer_scene(app: &mut App, ctx: &egui::Context, kind: &str) {
         "eq" => app.ui.mixer.fx_window = Some((piano_t, 1)),
         "multi" => app.ui.mixer.fx_window = Some((pad, 1)),
         "limiter" => app.ui.mixer.fx_window = Some((vocal, 1)),
+        "delay" => {
+            let echo = app
+                .project
+                .tracks
+                .iter()
+                .position(|t| t.name == "Echo")
+                .unwrap_or(0);
+            app.ui.mixer.fx_window = Some((echo, 0));
+        }
         "master" => {
             // The Mastering Glue preset on the Stereo Out strip.
             let mut glue = Insert::new(FxKind::Reverb);
@@ -3908,7 +3933,36 @@ fn main() -> eframe::Result {
             if let Some(file) = args.iter().find(|a| is_project(a)) {
                 app.open(std::path::Path::new(file), &cc.egui_ctx);
             }
-            if measuring && matches!(scene.as_str(), "aria-dock" | "aria-setup") {
+            aria_track::initialize(&mut app.ui, recent_files::config_dir());
+            if measuring && scene == "new-track" {
+                app.ui.new_track.open();
+                app.ui.new_track.count = 3;
+            }
+            if measuring && scene == "midi-editor" {
+                if let Some(ti) = app
+                    .project
+                    .tracks
+                    .iter()
+                    .position(|t| t.kind == model::TrackKind::Instrument)
+                {
+                    app.project.selected_track = ti;
+                    app.ui.tracks.clear_selection();
+                    if !app.project.tracks[ti].regions.is_empty() {
+                        app.ui.tracks.select_only(ti, 0);
+                    }
+                    app.ui.show_library = false;
+                    app.ui.show_inspector = false;
+                    app.ui.bottom = Bottom::PianoRoll;
+                    app.ui.score_tab = false;
+                }
+            }
+            if measuring
+                && matches!(
+                    scene.as_str(),
+                    "aria-dock" | "aria-setup" | "aria-empty" | "aria-properties"
+                )
+            {
+                app.ui.aria.open = scene == "aria-setup";
                 if let Some(ti) = app
                     .project
                     .tracks
@@ -3919,10 +3973,15 @@ fn main() -> eframe::Result {
                     app.ui.show_library = false;
                     app.ui.show_inspector = false;
                     app.ui.bottom = Bottom::Aria;
-                    app.ui.aria.open = scene == "aria-setup";
+                    app.ui.tracks.clear_selection();
+                    if scene != "aria-empty" && !app.project.tracks[ti].regions.is_empty() {
+                        app.ui.tracks.select_only(ti, 0);
+                    }
                     aria_editor::route(&app.project, &mut app.ui);
                     if let Some((t, r)) = app.ui.aria_dock.target(&app.project) {
-                        if !app.project.tracks[t].regions[r].notes.is_empty() {
+                        if scene != "aria-properties"
+                            && !app.project.tracks[t].regions[r].notes.is_empty()
+                        {
                             app.ui.aria_dock.select(0, false);
                         }
                     }
