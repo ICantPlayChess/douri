@@ -4,11 +4,16 @@ What changed in each Dōri release.
 
 ## [0.1.0-alpha.13] - 2026-12-01
 
-**Alpha release:** Expect bugs and back up your projects before opening them in this version.
+**Alpha release:** Expect bugs and back up your projects before opening them in this version. **Aria** (vocal editor & UTAU/OpenUTAU/DiffSinger integration) is very early in development right now and is not yet fully functional.
 
 - **Audio:** Added Slipstream ALSA and WASAPI backends. Channel EQ response nodes are easier to grab and drag.
 - **Plumbline:** Pitch correction uses Obsidian styling and Studio Matte controls, with a live pitch graph and clickable scale keys.
 - **Drum Machine:** Load a kit from a folder without leaving the existing pad view.
+- **Aria Vocal Editor & OpenUTAU Parity:** Docked Aria vocal editor (`aria_editor.rs`), persistent UTAU/OpenUTAU voicebank & `.ust`/`.ustx` manager (`aria_manager.rs`, `aria_library.rs`, `aria_voice.rs`), dual-path background synthesis (external UTAU resampler CLI + zero-alloc Rust PSOLA), interactive `Pre`/`Ovl` timing handles, single-note audition, phrase-level render caching (`PHRASE_CACHE`), `.ust`/`.ustx` export, and DiffSinger (`dsconfig.yaml`) detection.
+- **Native VST3 & CLAP Plugin Hosting (`prowave-plugin-host`):** Native Linux X11 & Windows `HWND` plugin editor hosting, persistent `plugin-cache.json` with `Failed Plug-ins` tracking, Obsidian A/B comparison toggle, and Studio Matte fallback parameter grids.
+- **Deepwater, Ripplegrid, Lookout & Inkwave:** Integrated upstream DSP/UI updates with Obsidian theming, 20-locale parity, and ~30 FPS playback/meter redraw throttling (`redraw::next_frame`).
+- **MCP Server Upgrade (`mcp_server.rs`):** Upgraded to 3 compact progressive-disclosure tools (`douri_discover`, `douri_exec`, sandboxed `rhai` `douri_script`) plus 5 live `douri://*` resources.
+- **Docs & Screenshots:** Refreshed `README.md`, `ROADMAP.md`, `docs/status.svg`, and `docs/screenshots/*.webp`.
 
 ## [0.1.0-alpha.12] - 2026-11-29
 
