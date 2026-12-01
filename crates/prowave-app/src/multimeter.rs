@@ -286,7 +286,7 @@ fn render_stereo_and_ballistics(ui: &mut Ui, meters: &Meters) {
         || state.ppm_l.db() > METER_FLOOR_DB + 0.5
         || state.ppm_r.db() > METER_FLOOR_DB + 0.5
     {
-        ui.ctx().request_repaint();
+        crate::redraw::next_frame(ui.ctx());
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(state_id, state));

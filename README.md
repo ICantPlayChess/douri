@@ -49,8 +49,8 @@ Counted directly from source (`menus::enabled` and `ROADMAP.md`). Run `cargo xta
 
 | | Done | Started | Total | Done % |
 | --- | ---: | ---: | ---: | ---: |
-| Menu entries | 231 | 0 | 337 | 68.55% |
-| Roadmap items | 16 | 2 | 28 | 57.14% |
+| Menu entries | 234 | 0 | 340 | 68.82% |
+| Roadmap items | 21 | 4 | 34 | 61.76% |
 
 </div>
 <!-- status:end -->
@@ -135,7 +135,7 @@ Dōri is free software licensed under the **GNU General Public License v3.0 or l
 - **[LMMS/lmms](https://github.com/LMMS/lmms)** (GPL-2.0-or-later): TripleOscillator (`TriOsc`), WaveDraw wavetable synth, Peak Follower & LFO modulators, and CC-0 waveforms (`shapes/`).
 - **[yuribeats/prowave](https://github.com/yuribeats/prowave)** (GPL-3.0-or-later): Arranging tools (Marquee, snap grid, Option-drag), crash recovery, and 808 Bass synth.
 - **[storytold/soundcraft](https://github.com/storytold/soundcraft)** (MIT / Apache-2.0): Offline mixdown architecture, TPDF dither, and ITU-R BS.1770 / EBU R128 metering.
-- **[Ardour](https://github.com/Ardour/ardour)** (GPL-2.0-or-later): Hardware MIDI patch definitions (`.midnam`) and Scala microtonal tuning references.
+- **[Ardour](https://github.com/Ardour/ardour)** (GPL-2.0-or-later): VST3/CLAP plugin hosting (`IPlugView`, X11/HWND embedding, plugin manager patterns), hardware MIDI patch definitions (`.midnam`), and Scala microtonal tuning references.
 - **[DAW UI Design](https://www.figma.com/community/file/1240550915764011777/daw-ui-design)** (CC BY 4.0, Dicky Jiang): Flat-bevel vector rotary knob styling.
 - **[webaudio-controls](https://github.com/g200kg/webaudio-controls)** (Apache-2.0, g200kg et al.): Hardware rotary, slider, and keyboard control ergonomics.
 - **[ouestlabs/audio-ui](https://github.com/ouestlabs/audio-ui)** (MIT License, Ouest Labs): IEC VU/PPM meter ballistics, 45° Mid/Side stereo goniometer, interactive ADSR envelope, and velocity-metered pad styling.

@@ -73,9 +73,10 @@ This document serves as the architectural source of truth for Dōri's shipped ca
 - [x] **Slipstream monitoring:** Opt-in Core Audio, ALSA, and WASAPI backends read input on the output thread. A selected output uses the standard backend; recording is unchanged.
 - [x] **Windows Startup Deadlock Fix (`#5`):** Avoid `InnerSize` + `Maximized` Win32 message-loop deadlock on chooser-to-DAW transition.
 - [x] **Lantern MIDI Monitor (`Window > Lantern`):** Lists ports and their track and clock routing, shows the tempo and steadiness of MIDI Clock in both directions, and logs MIDI messages by name. The log can be paused, and outputs support Send Test Note and All Notes Off. Sending arbitrary messages and saving the log are not supported.
+- [x] **Playback Redraw Throttling (`perf/redraw-rate`):** Caps active playback and meter repaints to ~30 Hz (~15 Hz on software OpenGL) while keeping pointer and keyboard input immediate.
 - [ ] **Audio & Pattern Split / Join:** Sample-accurate split, join, and trim tools for audio, Pattern, Drummer, and take-folder regions (matching MIDI region parity).
 - [ ] **Complete Control Bar & Menu Parity:** Wire remaining disabled menu entries (`Save as Template`, `Project Alternatives`, `Show Chord / Arrangement Track`, `Pre-Fader Metering`, `Low Latency Mode` toggle).
-- [ ] **Windows & Wayland Native Plugin Windows:** Port out-of-process crash isolation and embedded plugin editor windows to Windows (`HWND`) and native Wayland surfaces.
+- [~] **Native Plugin Windows & Sandboxing:** Out-of-process Unix scanning/hosting, X11/XWayland child windows, Windows (`HWND`) native editor windows, persistent `plugin-cache.json` with failed-plugin tracking, and Obsidian A/B + Studio Matte fallback controls shipped; native Wayland-only surfaces and Windows out-of-process sandboxing remain pending.
 
 ### Phase 2: Advanced Synthesis, Sampling & Effects (`v0.2.0`)
 

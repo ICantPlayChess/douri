@@ -205,7 +205,7 @@ fn pads(ui: &mut Ui, kit: &DrumsUse, s: &mut UiState, ti: usize) {
     }
     ui.ctx().data_mut(|d| d.insert_temp(meter_id, levels));
     if any_active {
-        ui.ctx().request_repaint();
+        crate::redraw::next_frame(ui.ctx());
     }
     // Letting go anywhere ends the note.
     if s.drum_held.is_some() && !ui.input(|i| i.pointer.primary_down()) {

@@ -132,7 +132,7 @@ pub fn show_drawer(ui: &mut Ui, state: &mut ModulationDrawerState, track_name: &
         return;
     }
     let time = ui.ctx().input(|i| i.time);
-    ui.ctx().request_repaint();
+    crate::redraw::next_frame(ui.ctx());
 
     egui::Panel::bottom("modulation_drawer")
         .resizable(true)
