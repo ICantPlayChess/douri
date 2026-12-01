@@ -141,33 +141,33 @@ impl McpEngine {
                 json!({
                     "resources": [
                         {
-                            "uri": "douri://project/state",
-                            "name": "Project State",
-                            "description": "Full snapshot of current project structure, tracks, regions, tempo, and playhead position.",
+                            "uri": "douri://state/summary",
+                            "name": "State Summary",
+                            "description": "Tempo, time signature, playhead, track count, and active selection.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "douri://mixer/meters",
-                            "name": "Mixer & Real-Time Meters",
-                            "description": "Peak dB, RMS, LUFS momentary/short/integrated, True Peak, mute/solo/pan per channel.",
+                            "uri": "douri://tracks",
+                            "name": "Tracks",
+                            "description": "Track list, types, mute/solo/arm flags, and regions.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "douri://plugins/catalog",
-                            "name": "Plugin Catalog",
-                            "description": "Scanned CLAP, VST3, LADSPA, and built-in synthesizer and DSP effect plugins.",
+                            "uri": "douri://mixer",
+                            "name": "Mixer & Meters",
+                            "description": "Channel strips, volume/pan, sends, FX chains, and live peak/RMS meters.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "douri://library/index",
-                            "name": "Sound Library Index",
-                            "description": "Installed Sound Library categories, patches, SoundFonts, and EXS24 instruments.",
+                            "uri": "douri://aria/voicebanks",
+                            "name": "Aria Voicebanks",
+                            "description": "Installed voicebanks, active voicebank, voice colors, and resampler status.",
                             "mimeType": "application/json"
                         },
                         {
-                            "uri": "douri://spatial/state",
-                            "name": "Eclipsa Spatial Audio State",
-                            "description": "Active spatial format, monitoring layout, surround bed binaural modes, and per-track 3D Object / Surround Panner coordinates.",
+                            "uri": "douri://plugins",
+                            "name": "Plugins",
+                            "description": "Cached VST3/CLAP instruments and effects plus built-in catalog.",
                             "mimeType": "application/json"
                         }
                     ]
@@ -176,73 +176,32 @@ impl McpEngine {
             "resources/read" => {
                 let params = req.params.unwrap_or(Value::Null);
                 let uri = params["uri"].as_str().unwrap_or("");
-                match uri {
-                    "douri://project/state" => {
-                        let state = Self::snapshot_project_state(p);
-                        JsonRpcResponse::ok(
-                            id,
-                            json!({
-                                "contents": [{
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": serde_json::to_string_pretty(&state).unwrap_or_default()
-                                }]
-                            }),
-                        )
+                let payload = match uri {
+                    "douri://state/summary" => Some(Self::snapshot_summary(p)),
+                    "douri://tracks" => Some(Self::snapshot_tracks(p)),
+                    "douri://mixer" | "douri://mixer/meters" => {
+                        Some(Self::snapshot_mixer(p, meters))
                     }
-                    "douri://mixer/meters" => {
-                        let mixer_data = Self::snapshot_mixer(p, meters);
-                        JsonRpcResponse::ok(
-                            id,
-                            json!({
-                                "contents": [{
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": serde_json::to_string_pretty(&mixer_data).unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                    "douri://plugins/catalog" => {
-                        let catalog = Self::snapshot_catalog();
-                        JsonRpcResponse::ok(
-                            id,
-                            json!({
-                                "contents": [{
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": serde_json::to_string_pretty(&catalog).unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                    "douri://library/index" => {
-                        let lib = Self::snapshot_library();
-                        JsonRpcResponse::ok(
-                            id,
-                            json!({
-                                "contents": [{
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": serde_json::to_string_pretty(&lib).unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                    "douri://spatial/state" => {
-                        let spatial = Self::snapshot_spatial(p);
-                        JsonRpcResponse::ok(
-                            id,
-                            json!({
-                                "contents": [{
-                                    "uri": uri,
-                                    "mimeType": "application/json",
-                                    "text": serde_json::to_string_pretty(&spatial).unwrap_or_default()
-                                }]
-                            }),
-                        )
-                    }
-                    _ => JsonRpcResponse::err(id, -32602, format!("Resource not found: {uri}")),
+                    "douri://aria/voicebanks" => Some(s.aria.mcp_summary()),
+                    "douri://plugins" => Some(Self::snapshot_hosted_plugins()),
+                    "douri://project/state" => Some(Self::snapshot_project_state(p)),
+                    "douri://plugins/catalog" => Some(Self::snapshot_catalog()),
+                    "douri://library/index" => Some(Self::snapshot_library()),
+                    "douri://spatial/state" => Some(Self::snapshot_spatial(p)),
+                    _ => None,
+                };
+                match payload {
+                    Some(data) => JsonRpcResponse::ok(
+                        id,
+                        json!({
+                            "contents": [{
+                                "uri": uri,
+                                "mimeType": "application/json",
+                                "text": serde_json::to_string_pretty(&data).unwrap_or_default()
+                            }]
+                        }),
+                    ),
+                    None => JsonRpcResponse::err(id, -32602, format!("Resource not found: {uri}")),
                 }
             }
             "tools/list" => JsonRpcResponse::ok(id, json!({ "tools": Self::tools_schema() })),
@@ -275,6 +234,85 @@ impl McpEngine {
             }
             _ => JsonRpcResponse::err(id, -32601, format!("Method not found: {}", req.method)),
         }
+    }
+
+    pub fn snapshot_summary(p: &Project) -> Value {
+        json!({
+            "name": p.name,
+            "tempo": p.tempo,
+            "time_signature": [p.sig.0, p.sig.1],
+            "playhead_beats": p.position_beats,
+            "playing": p.playing,
+            "recording": p.recording,
+            "cycle": p.cycle,
+            "track_count": p.tracks.len(),
+            "selected_track": p.selected_track,
+        })
+    }
+
+    pub fn snapshot_tracks(p: &Project) -> Value {
+        let tracks: Vec<Value> = p
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let regions: Vec<Value> = t
+                    .regions
+                    .iter()
+                    .enumerate()
+                    .map(|(ri, r)| {
+                        json!({
+                            "index": ri,
+                            "name": r.name,
+                            "start_bar": r.start_bar,
+                            "len_bars": r.len_bars,
+                            "notes": r.notes.len(),
+                            "is_audio": r.audio.is_some(),
+                            "is_aria": r.aria.is_some(),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "index": i,
+                    "name": t.name,
+                    "kind": format!("{:?}", t.kind),
+                    "mute": t.mute,
+                    "solo": t.solo,
+                    "arm": t.rec,
+                    "regions": regions,
+                })
+            })
+            .collect();
+        json!({ "tracks": tracks })
+    }
+
+    pub fn snapshot_hosted_plugins() -> Value {
+        let instruments: Vec<Value> = crate::hosted_plugins::catalog_instruments()
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "vendor": p.vendor,
+                    "format": p.format.name(),
+                })
+            })
+            .collect();
+        let effects: Vec<Value> = crate::hosted_plugins::catalog_effects()
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "vendor": p.vendor,
+                    "format": p.format.name(),
+                })
+            })
+            .collect();
+        json!({
+            "instruments": instruments,
+            "effects": effects,
+        })
     }
 
     pub fn snapshot_spatial(p: &Project) -> Value {
@@ -472,501 +510,50 @@ impl McpEngine {
 
     pub fn tools_schema() -> Vec<Value> {
         vec![
-            // Core
             json!({
-                "name": "get_project_state",
-                "description": "Fetch the full current project structure, tracks, regions, tempo, and playhead position.",
-                "inputSchema": { "type": "object", "properties": {} }
-            }),
-            json!({
-                "name": "save_project",
-                "description": "Save current project to a .douri or .prowave file.",
+                "name": "douri_discover",
+                "description": "List Dori DAW domains/actions or inspect parameter contracts for a domain or action (e.g. 'aria.set_lyrics').",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Absolute destination path (.douri or .prowave)" }
-                    },
-                    "required": ["path"]
-                }
-            }),
-            json!({
-                "name": "load_project",
-                "description": "Load a project from a .douri or .prowave file.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Project file path" }
-                    },
-                    "required": ["path"]
-                }
-            }),
-            json!({
-                "name": "new_project",
-                "description": "Reset and create a clean empty project.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "tempo": { "type": "number" },
-                        "numerator": { "type": "integer" },
-                        "denominator": { "type": "integer" }
+                        "domain": { "type": "string", "description": "Optional domain name (project, transport, tracks, regions, midi, step_seq, aria, mixer, fx, plugins, export)" },
+                        "action": { "type": "string", "description": "Optional 'domain.action' to inspect full parameter contract" }
                     }
                 }
             }),
             json!({
-                "name": "set_transport",
-                "description": "Control playback transport: play, stop, record, seek playhead, set tempo, set time signature, or toggle cycle range.",
+                "name": "douri_exec",
+                "description": "Execute a DAW operation ('op' + 'args') or an atomic multi-step transaction ('steps': [{op, args}]). Optional 'fields' trims output.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["play", "stop", "record", "seek_beat", "set_tempo", "set_time_signature", "toggle_cycle", "set_cycle_range"] },
-                        "value": { "type": "number", "description": "Beat offset for seek_beat, or BPM for set_tempo" },
-                        "numerator": { "type": "integer" },
-                        "denominator": { "type": "integer" },
-                        "start_beat": { "type": "number" },
-                        "end_beat": { "type": "number" }
-                    },
-                    "required": ["action"]
-                }
-            }),
-            json!({
-                "name": "create_track",
-                "description": "Create a new audio, instrument, aux, bus, VCA, or folder track in the project.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["audio", "instrument", "aux", "bus", "vca", "folder"] }
-                    },
-                    "required": ["kind"]
-                }
-            }),
-            json!({
-                "name": "load_plugin",
-                "description": "Insert a built-in DSP effect or hosted plugin into a track's insert slot.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "plugin_name": { "type": "string" }
-                    },
-                    "required": ["track_index", "plugin_name"]
-                }
-            }),
-            json!({
-                "name": "configure_plugin",
-                "description": "Configure an insert plugin parameter on a track.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "params": { "type": "object", "description": "Key-value map of param_index (as string) to float value" }
-                    },
-                    "required": ["track_index", "slot_index", "params"]
-                }
-            }),
-            json!({
-                "name": "create_midi_clip",
-                "description": "Insert a new MIDI clip/region with notes on a track.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "name": { "type": "string" },
-                        "start_beat": { "type": "number" },
-                        "length_beats": { "type": "number" },
-                        "notes": {
+                        "op": { "type": "string" },
+                        "args": { "type": "object" },
+                        "steps": {
                             "type": "array",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "key": { "type": "integer", "description": "MIDI note number (0-127)" },
-                                    "start": { "type": "number", "description": "Note offset in beats from region start" },
-                                    "length": { "type": "number", "description": "Note duration in beats" },
-                                    "velocity": { "type": "integer", "description": "Note velocity (1-127)" }
+                                    "op": { "type": "string" },
+                                    "args": { "type": "object" }
                                 },
-                                "required": ["key", "start", "length"]
+                                "required": ["op"]
                             }
-                        }
-                    },
-                    "required": ["track_index", "start_beat", "length_beats"]
-                }
-            }),
-            json!({
-                "name": "set_mixer_channel",
-                "description": "Adjust channel strip parameters: volume dB, pan, mute, or solo.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "volume_db": { "type": "number" },
-                        "pan": { "type": "number", "description": "-1.0 (left) to 1.0 (right)" },
-                        "mute": { "type": "boolean" },
-                        "solo": { "type": "boolean" }
-                    },
-                    "required": ["track_index"]
-                }
-            }),
-            json!({
-                "name": "bounce_project",
-                "description": "Perform ultra-fast 500x offline bounce with TPDF dithering and optional stem export.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "format": { "type": "string", "enum": ["wav", "flac"] },
-                        "sample_rate": { "type": "integer", "enum": [44100, 48000, 88200, 96000] },
-                        "bit_depth": { "type": "integer", "enum": [16, 24, 32] },
-                        "dither": { "type": "boolean" },
-                        "stems": { "type": "boolean" },
-                        "output_path": { "type": "string" }
-                    }
-                }
-            }),
-            // Milestone 1
-            json!({
-                "name": "set_snap_grid",
-                "description": "Set arrangement timeline snap grid mode and division.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "mode": { "type": "string", "enum": ["smart", "bar", "beat", "division", "ticks"] }
-                    },
-                    "required": ["mode"]
-                }
-            }),
-            json!({
-                "name": "marquee_edit",
-                "description": "Perform marquee tool operations: select, split, delete, or duplicate within a beat range.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["select", "split", "delete", "duplicate"] },
-                        "track_index": { "type": "integer" },
-                        "start_beat": { "type": "number" },
-                        "end_beat": { "type": "number" }
-                    },
-                    "required": ["action", "track_index", "start_beat", "end_beat"]
-                }
-            }),
-            json!({
-                "name": "configure_808_bass",
-                "description": "Tune Dōri 808 Bass synthesizer parameters.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "drive": { "type": "number", "description": "0.0 to 1.0 saturation drive" },
-                        "sub": { "type": "number", "description": "0.0 to 1.0 sub-bass blend" },
-                        "tune_cents": { "type": "number", "description": "-2400 to +2400 cents" },
-                        "glide_seconds": { "type": "number", "description": "Portamento glide time in seconds" },
-                        "decay": { "type": "number", "description": "Decay envelope time in seconds" }
-                    },
-                    "required": ["track_index"]
-                }
-            }),
-            json!({
-                "name": "manage_recovery",
-                "description": "Inspect and manage automatic crash recovery sessions.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["list", "restore", "discard"] },
-                        "session_index": { "type": "integer" }
-                    },
-                    "required": ["action"]
-                }
-            }),
-            // Milestone 2
-            json!({
-                "name": "edit_flex_pitch",
-                "description": "Edit per-note Flex Pitch tuning: fine pitch offset, drift, vibrato, formant shift, or quantize to scale.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "region_index": { "type": "integer" },
-                        "note_index": { "type": "integer" },
-                        "cents": { "type": "number", "description": "Fine pitch offset in cents (-100 to +100)" },
-                        "drift_in": { "type": "number" },
-                        "drift_out": { "type": "number" },
-                        "vibrato_depth": { "type": "number" },
-                        "formant_semitones": { "type": "number" },
-                        "snap_to_scale": { "type": "boolean" }
-                    },
-                    "required": ["track_index", "region_index"]
-                }
-            }),
-            json!({
-                "name": "configure_builtin_fx",
-                "description": "Insert or update any built-in DSP effect (Channel EQ, Compressor, Tape Delay, Lemon FX, Frequency Shifter, Auto-Pan, Pitch Correction, etc.) on a track slot.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "effect": {
-                            "type": "string",
-                            "enum": [
-                                "channel_eq", "compressor", "multi_comp", "reverb", "delay",
-                                "chorus", "phaser", "overdrive", "filter", "gate", "limiter",
-                                "multi_eq", "amp", "pult_eq", "lemon_limiter", "lemon_clip",
-                                "lemon_dist", "lemon_transient", "lemon_delay", "lemon_reverb",
-                                "freq_shifter", "auto_pan", "pitch_correction",
-                                "lemon_eq", "lemon_comp", "lemon_sat", "bode_shifter"
-                            ]
                         },
-                        "bypass": { "type": "boolean" },
-                        "params": { "type": "object", "description": "Effect parameter name/index -> numeric value map" }
-                    },
-                    "required": ["track_index", "slot_index", "effect"]
-                }
-            }),
-            json!({
-                "name": "manage_fx_insert",
-                "description": "Add, remove, toggle bypass, move, or duplicate (Alt-drag copy) an FX insert between track slots.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["add", "remove", "bypass", "duplicate", "move"] },
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "target_track_index": { "type": "integer" },
-                        "target_slot_index": { "type": "integer" },
-                        "effect": { "type": "string" }
-                    },
-                    "required": ["action", "track_index", "slot_index"]
-                }
-            }),
-            json!({
-                "name": "configure_pitch_correction",
-                "description": "Configure Pitch Correction insert on a track (scale, root key, piano notes mask, bypassed notes, response ms, tolerance ct, detune ct, neural pitch detection, mix).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "root_key": { "type": "integer", "description": "0=Project, 1..=12=C..B" },
-                        "scale": { "type": "integer", "description": "0=Project..7=Chromatic, 8=Custom" },
-                        "response_ms": { "type": "number" },
-                        "detune_ct": { "type": "number" },
-                        "mix": { "type": "number" },
-                        "notes_mask": { "type": "integer" },
-                        "tolerance_ct": { "type": "number" },
-                        "bypass_notes_mask": { "type": "integer" },
-                        "bypass_all": { "type": "boolean" },
-                        "neural_pitch": { "type": "boolean" },
-                        "pitch_range": { "type": "string", "enum": ["normal", "low"] },
-                        "global_tuning": { "type": "boolean" },
-                        "show_pitch": { "type": "string", "enum": ["input", "output"] }
-                    },
-                    "required": ["track_index"]
-                }
-            }),
-            json!({
-                "name": "create_track_from_region",
-                "description": "Create a new Software Instrument track from an existing audio, MIDI, or Drummer region using Quick Sampler, Drum Kit Designer, Spectral Sampler, or Sampler (Zone Per Note).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "region_index": { "type": "integer" },
-                        "mode": {
-                            "type": "string",
-                            "enum": [
-                                "quick_sampler_original",
-                                "quick_sampler_optimized",
-                                "drum_kit_designer",
-                                "spectral_sampler",
-                                "sampler_zone_per_note"
-                            ]
-                        }
-                    },
-                    "required": ["track_index", "region_index", "mode"]
-                }
-            }),
-            json!({
-                "name": "configure_appearance",
-                "description": "Update Project Settings > Appearance options (General, Tracks, Mixer, Editors).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "display_middle_c": { "type": "string", "enum": ["c4", "c3"] },
-                        "track_colors_palette": { "type": "string", "enum": ["logic_24", "fine_96", "monochrome"] },
-                        "waveform_display": { "type": "string", "enum": ["bipolar", "rectified", "rms"] },
-                        "grid_lines_on_top": { "type": "boolean" },
-                        "peak_hold_time": { "type": "string", "enum": ["1s", "2s", "3s", "infinite"] },
-                        "open_plugin_on_insert": { "type": "boolean" },
-                        "show_fader_db": { "type": "boolean" },
-                        "musical_grid": { "type": "boolean" },
-                        "select_regions_on_track_select": { "type": "boolean" }
+                        "fields": { "type": "array", "items": { "type": "string" } }
                     }
                 }
             }),
             json!({
-                "name": "load_sampler_instrument",
-                "description": "Load a SoundFont (.sf2) or EXS24 instrument into a track's Sampler.",
+                "name": "douri_script",
+                "description": "Run a sandboxed Rhai script against live DAW state (daw_call, daw_state, daw_tracks, daw_mixer, daw_plugins, daw_voicebanks, set_tempo, play, stop, create_track, add_midi_notes, aria_set_lyrics, fx_add, mixer_set, plugin_load).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "track_index": { "type": "integer" },
-                        "file_path": { "type": "string" },
-                        "preset_number": { "type": "integer" }
+                        "code": { "type": "string" },
+                        "timeout_ms": { "type": "integer", "minimum": 10, "maximum": 10000 }
                     },
-                    "required": ["track_index", "file_path"]
-                }
-            }),
-            // Milestone 3
-            json!({
-                "name": "host_third_party_plugin",
-                "description": "Scan and instantiate third-party CLAP or VST3 instrument / effect plugin.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "is_instrument": { "type": "boolean" },
-                        "format": { "type": "string", "enum": ["clap", "vst3", "ladspa"] },
-                        "plugin_id_or_path": { "type": "string" }
-                    },
-                    "required": ["track_index", "plugin_id_or_path"]
-                }
-            }),
-            json!({
-                "name": "toggle_plugin_editor",
-                "description": "Open or close a hosted plugin's native GUI window or generic parameters view.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "slot_index": { "type": "integer" },
-                        "open": { "type": "boolean" }
-                    },
-                    "required": ["track_index", "slot_index", "open"]
-                }
-            }),
-            json!({
-                "name": "manage_plugins",
-                "description": "Manage Plug-In Manager scan paths and compatibility verification.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["rescan", "list_failed", "add_path"] },
-                        "path": { "type": "string" }
-                    },
-                    "required": ["action"]
-                }
-            }),
-            // Milestone 4
-            json!({
-                "name": "search_sound_browser",
-                "description": "Search Dōri sound library by keyword and filter chip.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "chip": { "type": "string", "enum": ["synth", "bass", "drums"] }
-                    }
-                }
-            }),
-            json!({
-                "name": "set_workspace_view",
-                "description": "Toggle visibility of workspace panels and studio windows (Mixer, Library, Inspector, MultiMeter, Eclipsa Renderer/Panner, Modulation Drawer, Diagnostics, Collaborate, Git A/B).",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "show_mixer": { "type": "boolean" },
-                        "show_library": { "type": "boolean" },
-                        "show_inspector": { "type": "boolean" },
-                        "show_multimeter": { "type": "boolean" },
-                        "show_eclipsa_renderer": { "type": "boolean" },
-                        "show_eclipsa_panner": { "type": "boolean" },
-                        "show_modulation_drawer": { "type": "boolean" },
-                        "show_diagnostics": { "type": "boolean" },
-                        "show_collaborate": { "type": "boolean" },
-                        "git_ab_audition": { "type": "boolean" }
-                    }
-                }
-            }),
-            json!({
-                "name": "configure_eclipsa_spatial",
-                "description": "Configure Eclipsa Audio spatial format, monitoring layout, and per-track 3D Object or Surround Panner parameters.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "spatial_format": { "type": "string", "enum": ["stereo", "5.1", "7.1.2", "eclipsa"] },
-                        "enabled": { "type": "boolean" },
-                        "monitoring": { "type": "string", "enum": ["binaural", "stereo", "5.1", "7.1.4"] },
-                        "track_index": { "type": "integer" },
-                        "role": { "type": "string", "enum": ["bed", "object", "off"] },
-                        "left_right": { "type": "number" },
-                        "back_front": { "type": "number" },
-                        "elevation": { "type": "number" },
-                        "size": { "type": "number" },
-                        "spread_deg": { "type": "number" },
-                        "binaural": { "type": "string", "enum": ["off", "near", "mid", "far"] },
-                        "angle_deg": { "type": "number" },
-                        "diversity": { "type": "number" },
-                        "center_db": { "type": "number" },
-                        "lfe_db": { "type": "number" }
-                    }
-                }
-            }),
-            json!({
-                "name": "configure_stem_splitter",
-                "description": "Open/close the Stem Splitter sheet and configure Vocals/Drums/Bass/Other stem flags, de-bleed percentage, and source mute.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "open": { "type": "boolean" },
-                        "vocals": { "type": "boolean" },
-                        "drums": { "type": "boolean" },
-                        "bass": { "type": "boolean" },
-                        "other": { "type": "boolean" },
-                        "debleed_pct": { "type": "number" },
-                        "mute_source_region": { "type": "boolean" },
-                        "individual_kit_pieces": { "type": "boolean" }
-                    }
-                }
-            }),
-            json!({
-                "name": "configure_modulation",
-                "description": "Configure the Modulation Matrix drawer, LFO rates, macro knobs, or add a modulation route.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "open": { "type": "boolean" },
-                        "lfo1_hz": { "type": "number" },
-                        "lfo2_hz": { "type": "number" },
-                        "macro1": { "type": "number" },
-                        "macro2": { "type": "number" },
-                        "add_route": {
-                            "type": "object",
-                            "properties": {
-                                "source": { "type": "string", "enum": ["lfo1", "lfo2", "env", "macro1", "macro2"] },
-                                "target_plugin": { "type": "string" },
-                                "target_param": { "type": "string" },
-                                "depth": { "type": "number" }
-                            },
-                            "required": ["source", "target_plugin", "target_param", "depth"]
-                        }
-                    }
-                }
-            }),
-            json!({
-                "name": "configure_session_player",
-                "description": "Create or configure a Session Player region (Keyboard, Bass, Drummer) with presets, styles, complexity/intensity, or run Chord ID on a track.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_index": { "type": "integer" },
-                        "preset": { "type": "string" },
-                        "kind": { "type": "string", "enum": ["keyboard", "bass", "drummer"] },
-                        "complexity": { "type": "number" },
-                        "intensity": { "type": "number" },
-                        "open_editor": { "type": "boolean" },
-                        "run_chord_id": { "type": "boolean" }
-                    }
+                    "required": ["code"]
                 }
             }),
         ]
@@ -977,9 +564,12 @@ impl McpEngine {
         args: Value,
         p: &mut Project,
         s: &mut UiState,
-        _meters: Option<&Meters>,
+        meters: Option<&Meters>,
     ) -> Result<Value, String> {
         match name {
+            "douri_discover" => Self::douri_discover(args),
+            "douri_exec" => Self::douri_exec(args, p, s, meters),
+            "douri_script" => Self::douri_script(args, p, s, meters),
             "get_project_state" => Ok(Self::snapshot_project_state(p)),
             "save_project" => {
                 let path_str = args["path"].as_str().ok_or("Missing path")?;
@@ -1076,6 +666,7 @@ impl McpEngine {
                     "bus" => TrackKind::Bus,
                     "vca" => TrackKind::Vca,
                     "folder" => TrackKind::Folder,
+                    "aria" | "vocal" => TrackKind::Aria,
                     _ => return Err(format!("Unknown track kind: {kind_str}")),
                 };
                 let idx = p.add_track(kind);
@@ -1967,6 +1558,915 @@ impl McpEngine {
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
+
+    pub fn douri_discover(args: Value) -> Result<Value, String> {
+        #[derive(Clone, Copy)]
+        struct ActionDoc {
+            domain: &'static str,
+            action: &'static str,
+            summary: &'static str,
+            params: &'static str,
+            example: &'static str,
+        }
+
+        const REGISTRY: &[ActionDoc] = &[
+            ActionDoc { domain: "project", action: "state", summary: "Read project summary", params: "{}", example: "{}" },
+            ActionDoc { domain: "project", action: "new", summary: "Create empty project", params: "{name?: string, tempo?: number, numerator?: int, denominator?: int}", example: "{\"name\":\"Demo\",\"tempo\":128}" },
+            ActionDoc { domain: "project", action: "save", summary: "Save project to .douri", params: "{path: string}", example: "{\"path\":\"/tmp/demo.douri\"}" },
+            ActionDoc { domain: "project", action: "load", summary: "Load .douri project", params: "{path: string}", example: "{\"path\":\"/tmp/demo.douri\"}" },
+            ActionDoc { domain: "project", action: "settings", summary: "Configure appearance/settings", params: "{open_plugin_on_insert?: bool, show_fader_db?: bool}", example: "{\"show_fader_db\":true}" },
+            ActionDoc { domain: "transport", action: "play", summary: "Start playback", params: "{}", example: "{}" },
+            ActionDoc { domain: "transport", action: "stop", summary: "Stop playback", params: "{}", example: "{}" },
+            ActionDoc { domain: "transport", action: "tempo", summary: "Set project BPM", params: "{value: number}", example: "{\"value\":132.0}" },
+            ActionDoc { domain: "transport", action: "time_sig", summary: "Set time signature", params: "{numerator: int, denominator: int}", example: "{\"numerator\":3,\"denominator\":4}" },
+            ActionDoc { domain: "transport", action: "locate", summary: "Move playhead in beats", params: "{beat: number}", example: "{\"beat\":8.0}" },
+            ActionDoc { domain: "transport", action: "cycle", summary: "Set cycle loop", params: "{enabled: bool, start?: number, end?: number}", example: "{\"enabled\":true,\"start\":0.0,\"end\":16.0}" },
+            ActionDoc { domain: "tracks", action: "list", summary: "List tracks and regions", params: "{}", example: "{}" },
+            ActionDoc { domain: "tracks", action: "create", summary: "Create track", params: "{name?: string, kind?: 'audio'|'instrument'|'aria'|'aux'}", example: "{\"name\":\"Lead\",\"kind\":\"instrument\"}" },
+            ActionDoc { domain: "tracks", action: "delete", summary: "Delete track", params: "{track_index: int}", example: "{\"track_index\":0}" },
+            ActionDoc { domain: "tracks", action: "rename", summary: "Rename track", params: "{track_index: int, name: string}", example: "{\"track_index\":0,\"name\":\"Bass\"}" },
+            ActionDoc { domain: "tracks", action: "select", summary: "Select track", params: "{track_index: int}", example: "{\"track_index\":0}" },
+            ActionDoc { domain: "tracks", action: "mute", summary: "Set track mute", params: "{track_index: int, mute: bool}", example: "{\"track_index\":0,\"mute\":true}" },
+            ActionDoc { domain: "tracks", action: "solo", summary: "Set track solo", params: "{track_index: int, solo: bool}", example: "{\"track_index\":0,\"solo\":true}" },
+            ActionDoc { domain: "tracks", action: "arm", summary: "Set track record arm", params: "{track_index: int, arm: bool}", example: "{\"track_index\":0,\"arm\":true}" },
+            ActionDoc { domain: "regions", action: "list", summary: "List regions on a track", params: "{track_index: int}", example: "{\"track_index\":0}" },
+            ActionDoc { domain: "regions", action: "create_midi", summary: "Create MIDI region with notes", params: "{track_index: int, name?: string, start_bar?: number, len_bars?: number, notes?: [{pitch,start,len,vel,lyric?}]}", example: "{\"track_index\":0,\"start_bar\":1,\"len_bars\":2,\"notes\":[{\"pitch\":60,\"start\":0,\"len\":0.5,\"vel\":100}]}" },
+            ActionDoc { domain: "regions", action: "delete", summary: "Delete region", params: "{track_index: int, region_index: int}", example: "{\"track_index\":0,\"region_index\":0}" },
+            ActionDoc { domain: "regions", action: "move", summary: "Move region start bar", params: "{track_index: int, region_index: int, start_bar: number}", example: "{\"track_index\":0,\"region_index\":0,\"start_bar\":5.0}" },
+            ActionDoc { domain: "regions", action: "resize", summary: "Resize region length in bars", params: "{track_index: int, region_index: int, len_bars: number}", example: "{\"track_index\":0,\"region_index\":0,\"len_bars\":4.0}" },
+            ActionDoc { domain: "midi", action: "get_notes", summary: "Get notes in region", params: "{track_index: int, region_index: int}", example: "{\"track_index\":0,\"region_index\":0}" },
+            ActionDoc { domain: "midi", action: "add_notes", summary: "Append notes to region", params: "{track_index: int, region_index: int, notes: [{pitch: int, start: number, len: number, vel?: int, lyric?: string}]}", example: "{\"track_index\":0,\"region_index\":0,\"notes\":[{\"pitch\":64,\"start\":1.0,\"len\":0.5,\"vel\":100}]}" },
+            ActionDoc { domain: "midi", action: "clear_notes", summary: "Clear all notes in region", params: "{track_index: int, region_index: int}", example: "{\"track_index\":0,\"region_index\":0}" },
+            ActionDoc { domain: "midi", action: "transpose", summary: "Transpose notes by semitones", params: "{track_index: int, region_index: int, semitones: int}", example: "{\"track_index\":0,\"region_index\":0,\"semitones\":12}" },
+            ActionDoc { domain: "step_seq", action: "set_step", summary: "Toggle step on drum/pattern grid", params: "{track_index: int, region_index?: int, pad: int, step: int, on: bool, velocity?: int}", example: "{\"track_index\":0,\"pad\":0,\"step\":4,\"on\":true}" },
+            ActionDoc { domain: "step_seq", action: "get_steps", summary: "Read active steps in region", params: "{track_index: int, region_index?: int}", example: "{\"track_index\":0}" },
+            ActionDoc { domain: "step_seq", action: "clear", summary: "Clear all step notes in region", params: "{track_index: int, region_index?: int}", example: "{\"track_index\":0}" },
+            ActionDoc { domain: "aria", action: "list_voicebanks", summary: "List installed Aria voicebanks", params: "{}", example: "{}" },
+            ActionDoc { domain: "aria", action: "set_lyrics", summary: "Assign lyrics to region notes", params: "{track_index: int, region_index: int, lyrics: [string]}", example: "{\"track_index\":0,\"region_index\":0,\"lyrics\":[\"la\",\"le\",\"li\"]}" },
+            ActionDoc { domain: "aria", action: "set_expressions", summary: "Set gender/tension/breathiness on Aria part", params: "{track_index: int, region_index: int, gender?: number, tension?: number, breathiness?: number}", example: "{\"track_index\":0,\"region_index\":0,\"gender\":0.1,\"breathiness\":0.2}" },
+            ActionDoc { domain: "mixer", action: "get", summary: "Read mixer strips and meters", params: "{}", example: "{}" },
+            ActionDoc { domain: "mixer", action: "set_channel", summary: "Set volume_db, pan, mute, solo, arm", params: "{track_index: int, volume_db?: number, pan?: number, mute?: bool, solo?: bool, arm?: bool}", example: "{\"track_index\":0,\"volume_db\":-3.0,\"pan\":0.2}" },
+            ActionDoc { domain: "fx", action: "add", summary: "Add built-in FX insert", params: "{track_index: int, kind: string, slot?: int}", example: "{\"track_index\":0,\"kind\":\"channel_eq\"}" },
+            ActionDoc { domain: "fx", action: "remove", summary: "Remove FX insert at slot", params: "{track_index: int, slot: int}", example: "{\"track_index\":0,\"slot\":0}" },
+            ActionDoc { domain: "fx", action: "bypass", summary: "Set FX insert bypass", params: "{track_index: int, slot: int, bypass: bool}", example: "{\"track_index\":0,\"slot\":0,\"bypass\":true}" },
+            ActionDoc { domain: "fx", action: "configure_builtin", summary: "Set built-in FX parameters", params: "{track_index: int, slot: int, params: [number]}", example: "{\"track_index\":0,\"slot\":0,\"params\":[0.5,0.5]}" },
+            ActionDoc { domain: "plugins", action: "list", summary: "List cached external VST3/CLAP plugins", params: "{category?: 'all'|'instrument'|'effect'}", example: "{\"category\":\"effect\"}" },
+            ActionDoc { domain: "plugins", action: "scan", summary: "Trigger background plugin scan", params: "{rescan?: bool}", example: "{\"rescan\":true}" },
+            ActionDoc { domain: "plugins", action: "load_instrument", summary: "Load hosted instrument plugin on track", params: "{track_index: int, format: 'VST3'|'CLAP'|'AU'|'LV2', id: string}", example: "{\"track_index\":0,\"format\":\"CLAP\",\"id\":\"org.example.synth\"}" },
+            ActionDoc { domain: "plugins", action: "load_effect", summary: "Load hosted effect plugin in FX slot", params: "{track_index: int, format: 'VST3'|'CLAP'|'AU'|'LV2', id: string, slot?: int}", example: "{\"track_index\":0,\"format\":\"VST3\",\"id\":\"org.example.fx\"}" },
+            ActionDoc { domain: "plugins", action: "toggle_editor", summary: "Open/close plugin editor window", params: "{track_index: int, slot?: int, open: bool, controls?: bool}", example: "{\"track_index\":0,\"slot\":0,\"open\":true}" },
+            ActionDoc { domain: "export", action: "bounce", summary: "Queue project bounce to audio file", params: "{path: string, format?: 'wav'|'flac'|'aiff'|'ogg'}", example: "{\"path\":\"/tmp/mix.wav\",\"format\":\"wav\"}" },
+        ];
+
+        if let Some(full) = args["action"].as_str().filter(|s| !s.is_empty()) {
+            let (dom, act) = full
+                .split_once('.')
+                .ok_or_else(|| format!("Action must be 'domain.action', got '{full}'"))?;
+            let found = REGISTRY
+                .iter()
+                .find(|a| a.domain == dom && a.action == act)
+                .ok_or_else(|| format!("Unknown action: {full}"))?;
+            return Ok(json!({
+                "action": format!("{}.{}", found.domain, found.action),
+                "summary": found.summary,
+                "params": found.params,
+                "example": serde_json::from_str::<Value>(found.example).unwrap_or(Value::Null),
+            }));
+        }
+
+        if let Some(dom) = args["domain"].as_str().filter(|s| !s.is_empty()) {
+            let actions: Vec<Value> = REGISTRY
+                .iter()
+                .filter(|a| a.domain == dom)
+                .map(|a| {
+                    json!({
+                        "action": format!("{}.{}", a.domain, a.action),
+                        "summary": a.summary,
+                        "params": a.params,
+                    })
+                })
+                .collect();
+            if actions.is_empty() {
+                return Err(format!("Unknown domain: {dom}"));
+            }
+            return Ok(json!({ "domain": dom, "actions": actions }));
+        }
+
+        let mut domains: Vec<Value> = Vec::new();
+        for dom in [
+            "project",
+            "transport",
+            "tracks",
+            "regions",
+            "midi",
+            "step_seq",
+            "aria",
+            "mixer",
+            "fx",
+            "plugins",
+            "export",
+        ] {
+            let list: Vec<&str> = REGISTRY
+                .iter()
+                .filter(|a| a.domain == dom)
+                .map(|a| a.action)
+                .collect();
+            domains.push(json!({ "domain": dom, "actions": list }));
+        }
+        Ok(json!({ "domains": domains }))
+    }
+
+    pub fn douri_exec(
+        args: Value,
+        p: &mut Project,
+        s: &mut UiState,
+        meters: Option<&Meters>,
+    ) -> Result<Value, String> {
+        let fields: Option<Vec<String>> = args["fields"].as_array().map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        });
+        let raw = if let Some(steps) = args["steps"].as_array() {
+            let backup = p.clone();
+            let mut results = Vec::with_capacity(steps.len());
+            for (idx, step) in steps.iter().enumerate() {
+                let op = step["op"]
+                    .as_str()
+                    .ok_or_else(|| format!("Step {idx} missing 'op'"))?;
+                let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+                match Self::execute_daw_op(op, step_args, p, s, meters) {
+                    Ok(res) => results.push(json!({ "op": op, "result": res })),
+                    Err(e) => {
+                        *p = backup;
+                        return Err(format!("Step {idx} ({op}) failed (rolled back): {e}"));
+                    }
+                }
+            }
+            json!({ "ok": true, "steps": results })
+        } else {
+            let op = args["op"]
+                .as_str()
+                .ok_or("Missing 'op' or 'steps' in douri_exec")?;
+            let op_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
+            Self::execute_daw_op(op, op_args, p, s, meters)?
+        };
+        Ok(match fields {
+            Some(f) => project_json_fields(raw, &f),
+            None => raw,
+        })
+    }
+
+    fn execute_daw_op(
+        op: &str,
+        args: Value,
+        p: &mut Project,
+        s: &mut UiState,
+        meters: Option<&Meters>,
+    ) -> Result<Value, String> {
+        match op {
+            "project.state" => Ok(Self::snapshot_summary(p)),
+            "project.new" => Self::execute_tool("new_project", args, p, s, meters),
+            "project.save" => Self::execute_tool("save_project", args, p, s, meters),
+            "project.load" => Self::execute_tool("load_project", args, p, s, meters),
+            "project.settings" => Self::execute_tool("configure_appearance", args, p, s, meters),
+            "transport.play" => {
+                Self::execute_tool("set_transport", json!({ "action": "play" }), p, s, meters)
+            }
+            "transport.stop" => {
+                Self::execute_tool("set_transport", json!({ "action": "stop" }), p, s, meters)
+            }
+            "transport.tempo" => {
+                let bpm = args["value"].as_f64().ok_or("Missing 'value'")?;
+                Self::execute_tool(
+                    "set_transport",
+                    json!({ "action": "set_tempo", "value": bpm }),
+                    p,
+                    s,
+                    meters,
+                )
+            }
+            "transport.time_sig" => {
+                let num = args["numerator"].as_u64().ok_or("Missing 'numerator'")?;
+                let den = args["denominator"]
+                    .as_u64()
+                    .ok_or("Missing 'denominator'")?;
+                Self::execute_tool(
+                    "set_transport",
+                    json!({ "action": "set_time_sig", "numerator": num, "denominator": den }),
+                    p,
+                    s,
+                    meters,
+                )
+            }
+            "transport.locate" => {
+                let beat = args["beat"].as_f64().ok_or("Missing 'beat'")?;
+                p.position_beats = beat.max(0.0);
+                Ok(json!({ "playhead_beats": p.position_beats }))
+            }
+            "transport.cycle" => {
+                p.cycle = args["enabled"].as_bool().unwrap_or(!p.cycle);
+                if let Some(st) = args["start"].as_f64() {
+                    p.cycle_start = st.max(0.0);
+                }
+                if let Some(en) = args["end"].as_f64() {
+                    p.cycle_end = en.max(p.cycle_start + 0.25);
+                }
+                Ok(json!({ "cycle": p.cycle, "start": p.cycle_start, "end": p.cycle_end }))
+            }
+            "tracks.list" => Ok(Self::snapshot_tracks(p)),
+            "tracks.create" => Self::execute_tool("create_track", args, p, s, meters),
+            "tracks.delete" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                if ti >= p.tracks.len() {
+                    return Err(format!("Track index {ti} out of range"));
+                }
+                p.tracks.remove(ti);
+                if p.selected_track >= p.tracks.len() && !p.tracks.is_empty() {
+                    p.selected_track = p.tracks.len() - 1;
+                }
+                Ok(json!({ "deleted": ti, "track_count": p.tracks.len() }))
+            }
+            "tracks.rename" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let name = args["name"].as_str().ok_or("Missing name")?;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                trk.name = name.to_string();
+                Ok(json!({ "track_index": ti, "name": trk.name }))
+            }
+            "tracks.select" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                if ti >= p.tracks.len() {
+                    return Err("Track out of range".to_string());
+                }
+                p.selected_track = ti;
+                Ok(json!({ "selected_track": ti }))
+            }
+            "tracks.mute" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let mute = args["mute"].as_bool().ok_or("Missing mute")?;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                trk.mute = mute;
+                Ok(json!({ "track_index": ti, "mute": trk.mute }))
+            }
+            "tracks.solo" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let solo = args["solo"].as_bool().ok_or("Missing solo")?;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                trk.solo = solo;
+                Ok(json!({ "track_index": ti, "solo": trk.solo }))
+            }
+            "tracks.arm" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let arm = args["arm"].as_bool().ok_or("Missing arm")?;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                trk.rec = arm;
+                Ok(json!({ "track_index": ti, "arm": trk.rec }))
+            }
+            "regions.list" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let trk = p.tracks.get(ti).ok_or("Track out of range")?;
+                let regions: Vec<Value> = trk
+                    .regions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        json!({ "index": i, "name": r.name, "start_bar": r.start_bar, "len_bars": r.len_bars, "notes": r.notes.len() })
+                    })
+                    .collect();
+                Ok(json!({ "track_index": ti, "regions": regions }))
+            }
+            "regions.create_midi" => Self::execute_tool("create_midi_clip", args, p, s, meters),
+            "regions.delete" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                if ri >= trk.regions.len() {
+                    return Err("Region out of range".to_string());
+                }
+                trk.regions.remove(ri);
+                Ok(json!({ "track_index": ti, "deleted": ri }))
+            }
+            "regions.move" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let start_bar = args["start_bar"].as_f64().ok_or("Missing start_bar")? as f32;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                reg.start_bar = start_bar.max(1.0);
+                Ok(json!({ "start_bar": reg.start_bar }))
+            }
+            "regions.resize" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let len_bars = args["len_bars"].as_f64().ok_or("Missing len_bars")? as f32;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                reg.len_bars = len_bars.max(0.25);
+                Ok(json!({ "len_bars": reg.len_bars }))
+            }
+            "midi.get_notes" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let reg = p
+                    .tracks
+                    .get(ti)
+                    .and_then(|t| t.regions.get(ri))
+                    .ok_or("Region out of range")?;
+                let notes: Vec<Value> = reg
+                    .notes
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "pitch": n.pitch,
+                            "start": n.start,
+                            "len": n.len,
+                            "vel": n.vel,
+                            "lyric": n.lyric.as_str(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "notes": notes }))
+            }
+            "midi.add_notes" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let arr = args["notes"].as_array().ok_or("Missing 'notes' array")?;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                for n in arr {
+                    let pitch = n["pitch"].as_u64().ok_or("Note missing pitch")? as u8;
+                    let start = n["start"].as_f64().ok_or("Note missing start")? as f32;
+                    let len = n["len"].as_f64().unwrap_or(0.5) as f32;
+                    let vel = n["vel"].as_u64().unwrap_or(100).min(127) as u8;
+                    let lyric = n["lyric"]
+                        .as_str()
+                        .map(crate::lyrics::Lyric::new)
+                        .unwrap_or_default();
+                    reg.notes.push(Note {
+                        pitch: pitch.min(127),
+                        start: start.max(0.0),
+                        len: len.max(0.01),
+                        vel,
+                        lyric,
+                        ..Note::default()
+                    });
+                }
+                reg.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+                Ok(json!({ "track_index": ti, "region_index": ri, "notes": reg.notes.len() }))
+            }
+            "midi.clear_notes" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                reg.notes.clear();
+                Ok(json!({ "cleared": true }))
+            }
+            "midi.transpose" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let semi = args["semitones"].as_i64().ok_or("Missing semitones")? as i16;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                for n in &mut reg.notes {
+                    n.pitch = (i16::from(n.pitch) + semi).clamp(0, 127) as u8;
+                }
+                Ok(json!({ "transposed": semi, "notes": reg.notes.len() }))
+            }
+            "step_seq.set_step" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"].as_u64().unwrap_or(0) as usize;
+                let pad = args["pad"].as_u64().ok_or("Missing pad")? as u8;
+                let step = args["step"].as_u64().ok_or("Missing step")? as usize;
+                let on = args["on"].as_bool().unwrap_or(true);
+                let vel = args["velocity"].as_u64().unwrap_or(100).min(127) as u8;
+                let trk = p.tracks.get_mut(ti).ok_or("Track out of range")?;
+                if trk.regions.is_empty() && ri == 0 {
+                    trk.regions.push(Region {
+                        name: "Pattern".into(),
+                        start_bar: 1.0,
+                        len_bars: 1.0,
+                        notes: Vec::new(),
+                        controls: Vec::new(),
+                        folder: None,
+                        generated: None,
+                        aria: None,
+                        audio: None,
+                        missing: None,
+                        params: RegionParams::default(),
+                    });
+                }
+                let reg = trk.regions.get_mut(ri).ok_or("Region out of range")?;
+                let pitch = 36u8.saturating_add(pad).min(127);
+                let at = step as f32 * 0.25;
+                let existing = reg
+                    .notes
+                    .iter()
+                    .position(|n| n.pitch == pitch && (n.start - at).abs() < 0.05);
+                match (existing, on) {
+                    (None, true) => {
+                        reg.notes.push(Note {
+                            start: at,
+                            len: 0.25,
+                            pitch,
+                            vel,
+                            ..Note::default()
+                        });
+                        reg.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    }
+                    (Some(idx), false) => {
+                        reg.notes.remove(idx);
+                    }
+                    _ => {}
+                }
+                Ok(
+                    json!({ "track_index": ti, "region_index": ri, "pad": pad, "step": step, "on": on }),
+                )
+            }
+            "step_seq.get_steps" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"].as_u64().unwrap_or(0) as usize;
+                let reg = p
+                    .tracks
+                    .get(ti)
+                    .and_then(|t| t.regions.get(ri))
+                    .ok_or("Region out of range")?;
+                let steps: Vec<Value> = reg
+                    .notes
+                    .iter()
+                    .map(|n| {
+                        json!({
+                            "pad": n.pitch.saturating_sub(36),
+                            "step": (n.start / 0.25).round() as usize,
+                            "vel": n.vel,
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "steps": steps }))
+            }
+            "step_seq.clear" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"].as_u64().unwrap_or(0) as usize;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                reg.notes.clear();
+                Ok(json!({ "cleared": true }))
+            }
+            "aria.list_voicebanks" => Ok(s.aria.mcp_summary()),
+            "aria.set_lyrics" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let lyrics = args["lyrics"].as_array().ok_or("Missing 'lyrics' array")?;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                let mut updated = 0usize;
+                for (note, lyr) in reg.notes.iter_mut().zip(lyrics.iter()) {
+                    if let Some(txt) = lyr.as_str() {
+                        note.lyric = crate::lyrics::Lyric::new(txt);
+                        updated += 1;
+                    }
+                }
+                Ok(json!({ "track_index": ti, "region_index": ri, "updated": updated }))
+            }
+            "aria.set_expressions" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let ri = args["region_index"]
+                    .as_u64()
+                    .ok_or("Missing region_index")? as usize;
+                let reg = p
+                    .tracks
+                    .get_mut(ti)
+                    .and_then(|t| t.regions.get_mut(ri))
+                    .ok_or("Region out of range")?;
+                let part = reg.aria.get_or_insert_with(Default::default);
+                if let Some(g) = args["gender"].as_f64() {
+                    part.settings.expressions[0] = Some((g as f32).clamp(-100.0, 100.0));
+                }
+                if let Some(t) = args["tension"].as_f64() {
+                    part.settings.expressions[1] = Some((t as f32).clamp(-100.0, 100.0));
+                }
+                if let Some(b) = args["breathiness"].as_f64() {
+                    part.settings.expressions[2] = Some((b as f32).clamp(0.0, 100.0));
+                }
+                if let Some(c) = args["voice_color"].as_str() {
+                    part.settings.voice_color = c.to_string();
+                }
+                Ok(json!({
+                    "track_index": ti,
+                    "region_index": ri,
+                    "gender": part.settings.expressions[0],
+                    "tension": part.settings.expressions[1],
+                    "breathiness": part.settings.expressions[2],
+                    "voice_color": part.settings.voice_color,
+                }))
+            }
+            "mixer.get" => Ok(Self::snapshot_mixer(p, meters)),
+            "mixer.set_channel" => Self::execute_tool("set_mixer_channel", args, p, s, meters),
+            "fx.add" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let kind = args["kind"].as_str().ok_or("Missing kind")?;
+                Self::execute_tool(
+                    "manage_fx_insert",
+                    json!({ "track_index": ti, "action": "add", "kind": kind, "slot_index": args.get("slot") }),
+                    p,
+                    s,
+                    meters,
+                )
+            }
+            "fx.remove" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let slot = args["slot"].as_u64().ok_or("Missing slot")? as usize;
+                Self::execute_tool(
+                    "manage_fx_insert",
+                    json!({ "track_index": ti, "action": "remove", "slot_index": slot }),
+                    p,
+                    s,
+                    meters,
+                )
+            }
+            "fx.bypass" => {
+                let ti = args["track_index"].as_u64().ok_or("Missing track_index")? as usize;
+                let slot = args["slot"].as_u64().ok_or("Missing slot")? as usize;
+                let bypass = args["bypass"].as_bool().unwrap_or(true);
+                Self::execute_tool(
+                    "manage_fx_insert",
+                    json!({ "track_index": ti, "action": "bypass", "slot_index": slot, "bypass": bypass }),
+                    p,
+                    s,
+                    meters,
+                )
+            }
+            "fx.configure_builtin" => {
+                Self::execute_tool("configure_builtin_fx", args, p, s, meters)
+            }
+            "plugins.list" => Ok(Self::snapshot_hosted_plugins()),
+            "plugins.scan" => {
+                let rescan = args["rescan"].as_bool().unwrap_or(false);
+                crate::hosted_plugins::scan(rescan);
+                Ok(json!({ "scanning": true, "rescan": rescan }))
+            }
+            "plugins.load_instrument" => Self::execute_tool(
+                "host_third_party_plugin",
+                json!({
+                    "track_index": args["track_index"],
+                    "target": "instrument",
+                    "format": args["format"],
+                    "id": args["id"],
+                }),
+                p,
+                s,
+                meters,
+            ),
+            "plugins.load_effect" => Self::execute_tool(
+                "host_third_party_plugin",
+                json!({
+                    "track_index": args["track_index"],
+                    "target": "effect",
+                    "slot_index": args.get("slot"),
+                    "format": args["format"],
+                    "id": args["id"],
+                }),
+                p,
+                s,
+                meters,
+            ),
+            "plugins.toggle_editor" => {
+                Self::execute_tool("toggle_plugin_editor", args, p, s, meters)
+            }
+            "export.bounce" => Self::execute_tool("bounce_project", args, p, s, meters),
+            _ => Err(format!("Unknown operation: {op}")),
+        }
+    }
+
+    pub fn douri_script(
+        args: Value,
+        p: &mut Project,
+        s: &mut UiState,
+        _meters: Option<&Meters>,
+    ) -> Result<Value, String> {
+        use rhai::packages::{
+            BasicArrayPackage, BasicMapPackage, BasicMathPackage, BasicStringPackage,
+            BitFieldPackage, CorePackage, LogicPackage, MoreStringPackage, Package,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let code = args["code"].as_str().ok_or("Missing 'code' string")?;
+        let timeout_ms = args["timeout_ms"]
+            .as_u64()
+            .unwrap_or(2000)
+            .clamp(10, 10_000);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+
+        let mut engine = rhai::Engine::new_raw();
+        engine.register_global_module(CorePackage::new().as_shared_module());
+        engine.register_global_module(BasicArrayPackage::new().as_shared_module());
+        engine.register_global_module(BasicMapPackage::new().as_shared_module());
+        engine.register_global_module(BasicMathPackage::new().as_shared_module());
+        engine.register_global_module(BasicStringPackage::new().as_shared_module());
+        engine.register_global_module(LogicPackage::new().as_shared_module());
+        engine.register_global_module(BitFieldPackage::new().as_shared_module());
+        engine.register_global_module(MoreStringPackage::new().as_shared_module());
+        engine.set_max_operations(200_000);
+        engine.on_progress(move |ops| {
+            if ops > 200_000 || std::time::Instant::now() > deadline {
+                Some(rhai::Dynamic::from(
+                    "Script execution timeout/op-limit exceeded",
+                ))
+            } else {
+                None
+            }
+        });
+
+        let state = Rc::new(RefCell::new((
+            std::mem::replace(p, Project::empty()),
+            std::mem::replace(s, UiState::new()),
+        )));
+
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn(
+                "daw_call",
+                move |op: &str,
+                      arg_map: rhai::Map|
+                      -> Result<rhai::Dynamic, Box<rhai::EvalAltResult>> {
+                    let json_args = dynamic_to_json(&rhai::Dynamic::from(arg_map));
+                    let mut guard = st.borrow_mut();
+                    let (ref mut proj, ref mut ui) = *guard;
+                    match McpEngine::execute_daw_op(op, json_args, proj, ui, None) {
+                        Ok(val) => Ok(json_to_dynamic(&val)),
+                        Err(e) => Err(Box::new(rhai::EvalAltResult::ErrorRuntime(
+                            e.into(),
+                            rhai::Position::NONE,
+                        ))),
+                    }
+                },
+            );
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("daw_state", move || -> rhai::Dynamic {
+                let guard = st.borrow();
+                json_to_dynamic(&McpEngine::snapshot_summary(&guard.0))
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("daw_tracks", move || -> rhai::Dynamic {
+                let guard = st.borrow();
+                json_to_dynamic(&McpEngine::snapshot_tracks(&guard.0))
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("daw_mixer", move || -> rhai::Dynamic {
+                let guard = st.borrow();
+                json_to_dynamic(&McpEngine::snapshot_mixer(&guard.0, None))
+            });
+        }
+        engine.register_fn("daw_plugins", || -> rhai::Dynamic {
+            json_to_dynamic(&McpEngine::snapshot_hosted_plugins())
+        });
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("daw_voicebanks", move || -> rhai::Dynamic {
+                let guard = st.borrow();
+                json_to_dynamic(&guard.1.aria.mcp_summary())
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("set_tempo", move |bpm: f64| {
+                st.borrow_mut().0.tempo = (bpm as f32).clamp(20.0, 400.0);
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("play", move || {
+                st.borrow_mut().0.playing = true;
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("stop", move || {
+                st.borrow_mut().0.playing = false;
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("create_track", move |name: &str, kind: &str| -> i64 {
+                let mut guard = st.borrow_mut();
+                let (ref mut proj, ref mut ui) = *guard;
+                let res = McpEngine::execute_daw_op(
+                    "tracks.create",
+                    json!({ "name": name, "kind": kind }),
+                    proj,
+                    ui,
+                    None,
+                );
+                res.ok()
+                    .and_then(|v| v["track_index"].as_i64())
+                    .unwrap_or(-1)
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn(
+                "add_midi_notes",
+                move |track: i64, region: i64, notes: rhai::Array| -> bool {
+                    let mut guard = st.borrow_mut();
+                    let (ref mut proj, ref mut ui) = *guard;
+                    let json_notes = dynamic_to_json(&rhai::Dynamic::from(notes));
+                    McpEngine::execute_daw_op(
+                        "midi.add_notes",
+                        json!({ "track_index": track, "region_index": region, "notes": json_notes }),
+                        proj,
+                        ui,
+                        None,
+                    )
+                    .is_ok()
+                },
+            );
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn(
+                "aria_set_lyrics",
+                move |track: i64, region: i64, lyrics: rhai::Array| -> bool {
+                    let mut guard = st.borrow_mut();
+                    let (ref mut proj, ref mut ui) = *guard;
+                    let json_lyrics = dynamic_to_json(&rhai::Dynamic::from(lyrics));
+                    McpEngine::execute_daw_op(
+                        "aria.set_lyrics",
+                        json!({ "track_index": track, "region_index": region, "lyrics": json_lyrics }),
+                        proj,
+                        ui,
+                        None,
+                    )
+                    .is_ok()
+                },
+            );
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn("fx_add", move |track: i64, kind: &str| -> bool {
+                let mut guard = st.borrow_mut();
+                let (ref mut proj, ref mut ui) = *guard;
+                McpEngine::execute_daw_op(
+                    "fx.add",
+                    json!({ "track_index": track, "kind": kind }),
+                    proj,
+                    ui,
+                    None,
+                )
+                .is_ok()
+            });
+        }
+        {
+            let st = Rc::clone(&state);
+            engine.register_fn(
+                "mixer_set",
+                move |track: i64, vol_db: f64, pan: f64| -> bool {
+                    let mut guard = st.borrow_mut();
+                    let (ref mut proj, ref mut ui) = *guard;
+                    McpEngine::execute_daw_op(
+                        "mixer.set_channel",
+                        json!({ "track_index": track, "volume_db": vol_db, "pan": pan }),
+                        proj,
+                        ui,
+                        None,
+                    )
+                    .is_ok()
+                },
+            );
+        }
+
+        let eval_res = engine.eval::<rhai::Dynamic>(code);
+
+        {
+            let mut guard = state.borrow_mut();
+            *p = std::mem::replace(&mut guard.0, Project::empty());
+            *s = std::mem::replace(&mut guard.1, UiState::new());
+        }
+
+        match eval_res {
+            Ok(val) => Ok(json!({ "ok": true, "result": dynamic_to_json(&val) })),
+            Err(err) => {
+                let pos = err.position();
+                Ok(json!({
+                    "ok": false,
+                    "error": err.to_string(),
+                    "line": pos.line(),
+                    "column": pos.position(),
+                }))
+            }
+        }
+    }
+}
+
+fn project_json_fields(val: Value, fields: &[String]) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if fields.iter().any(|f| f == &k) {
+                    out.insert(k, v);
+                }
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn dynamic_to_json(val: &rhai::Dynamic) -> Value {
+    if val.is_unit() {
+        Value::Null
+    } else if let Ok(b) = val.as_bool() {
+        Value::Bool(b)
+    } else if let Ok(i) = val.as_int() {
+        json!(i)
+    } else if let Ok(f) = val.as_float() {
+        json!(f)
+    } else if let Ok(s) = val.clone().into_string() {
+        Value::String(s)
+    } else if let Some(arr) = val.read_lock::<rhai::Array>() {
+        Value::Array(arr.iter().map(dynamic_to_json).collect())
+    } else if let Some(map) = val.read_lock::<rhai::Map>() {
+        let mut out = serde_json::Map::new();
+        for (k, v) in map.iter() {
+            out.insert(k.to_string(), dynamic_to_json(v));
+        }
+        Value::Object(out)
+    } else {
+        Value::String(val.to_string())
+    }
+}
+
+fn json_to_dynamic(val: &Value) -> rhai::Dynamic {
+    match val {
+        Value::Null => rhai::Dynamic::UNIT,
+        Value::Bool(b) => rhai::Dynamic::from(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                rhai::Dynamic::from(i)
+            } else if let Some(f) = n.as_f64() {
+                rhai::Dynamic::from(f)
+            } else {
+                rhai::Dynamic::UNIT
+            }
+        }
+        Value::String(s) => rhai::Dynamic::from(s.clone()),
+        Value::Array(arr) => {
+            let v: rhai::Array = arr.iter().map(json_to_dynamic).collect();
+            rhai::Dynamic::from(v)
+        }
+        Value::Object(map) => {
+            let mut m = rhai::Map::new();
+            for (k, v) in map {
+                m.insert(k.as_str().into(), json_to_dynamic(v));
+            }
+            rhai::Dynamic::from(m)
+        }
+    }
 }
 
 fn parse_fx_kind(name: &str) -> Result<prowave_engine::FxKind, String> {
@@ -2444,5 +2944,114 @@ mod tests {
         assert!(mod_resp.error.is_none());
         assert!(s.modulation_drawer.open);
         assert!((s.modulation_drawer.lfo1_hz - 3.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_tools_list_compact_and_progressive_disclosure() {
+        let mut p = Project::demo();
+        let mut s = UiState::new();
+        let list_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(300)),
+            method: "tools/list".to_string(),
+            params: None,
+        };
+        let list_resp = McpEngine::handle_request(list_req, &mut p, &mut s, None);
+        let result = list_resp.result.unwrap();
+        let tools = result["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert!(
+            serialized.len() < 4096,
+            "tools/list payload must stay compact (< 4 KB), got {} bytes",
+            serialized.len()
+        );
+
+        let idx = McpEngine::douri_discover(json!({})).unwrap();
+        assert!(idx["domains"].as_array().unwrap().len() >= 11);
+        let act = McpEngine::douri_discover(json!({ "action": "aria.set_lyrics" })).unwrap();
+        assert_eq!(act["action"], "aria.set_lyrics");
+    }
+
+    #[test]
+    fn test_douri_exec_batch_and_rhai_script_sandbox() {
+        let mut p = Project::demo();
+        let mut s = UiState::new();
+
+        // Batch steps: create track, add region+notes, set Aria lyrics, set step_seq
+        let batch = McpEngine::douri_exec(
+            json!({
+                "steps": [
+                    { "op": "tracks.create", "args": { "name": "Aria Lead", "kind": "aria" } },
+                    { "op": "regions.create_midi", "args": { "track_index": 0, "start_bar": 1.0, "len_bars": 2.0, "notes": [{ "pitch": 60, "start": 0.0, "len": 0.5, "vel": 100 }] } },
+                    { "op": "aria.set_lyrics", "args": { "track_index": 0, "region_index": 0, "lyrics": ["ra"] } },
+                    { "op": "step_seq.set_step", "args": { "track_index": 0, "region_index": 0, "pad": 0, "step": 2, "on": true } }
+                ]
+            }),
+            &mut p,
+            &mut s,
+            None,
+        )
+        .unwrap();
+        assert_eq!(batch["ok"], true);
+        assert_eq!(p.tracks[0].regions[0].notes[0].lyric.as_str(), "ra");
+
+        // Atomic rollback on invalid step
+        let before_tracks = p.tracks.len();
+        let failed = McpEngine::douri_exec(
+            json!({
+                "steps": [
+                    { "op": "tracks.create", "args": { "name": "Temp", "kind": "instrument" } },
+                    { "op": "nonexistent.op", "args": {} }
+                ]
+            }),
+            &mut p,
+            &mut s,
+            None,
+        );
+        assert!(failed.is_err());
+        assert_eq!(
+            p.tracks.len(),
+            before_tracks,
+            "project must roll back on error"
+        );
+
+        // Sandboxed Rhai script: mutate tempo, track, MIDI, Aria lyrics, FX, mixer
+        let script_res = McpEngine::douri_script(
+            json!({
+                "code": r#"
+                    set_tempo(142.0);
+                    let ti = create_track("Synth", "instrument");
+                    daw_call("regions.create_midi", #{ track_index: ti, start_bar: 1.0, len_bars: 2.0 });
+                    add_midi_notes(ti, 0, [#{ pitch: 64, start: 0.0, len: 0.5, vel: 110 }]);
+                    aria_set_lyrics(ti, 0, ["ma"]);
+                    fx_add(ti, "channel_eq");
+                    mixer_set(ti, -2.5, 0.15);
+                    daw_state()
+                "#
+            }),
+            &mut p,
+            &mut s,
+            None,
+        )
+        .unwrap();
+        assert_eq!(script_res["ok"], true);
+        assert!((p.tempo - 142.0).abs() < 1e-4);
+
+        // Syntax error returns structured line/column
+        let syn_err =
+            McpEngine::douri_script(json!({ "code": "let x = ;" }), &mut p, &mut s, None).unwrap();
+        assert_eq!(syn_err["ok"], false);
+        assert!(syn_err["line"].is_number());
+
+        // Runaway loop terminates cleanly via on_progress
+        let inf = McpEngine::douri_script(
+            json!({ "code": "loop { }", "timeout_ms": 50 }),
+            &mut p,
+            &mut s,
+            None,
+        )
+        .unwrap();
+        assert_eq!(inf["ok"], false);
     }
 }

@@ -90,6 +90,7 @@ fn use_soundfont_file(p: &mut Project, ti: usize, path: String) {
     p.tracks[ti].epiano = None;
     p.tracks[ti].sampler = None;
     p.tracks[ti].drums = None;
+    p.tracks[ti].deepwater = None;
     p.tracks[ti].bass808 = None;
     p.tracks[ti].hosted_instrument = 0;
 }
@@ -144,6 +145,7 @@ fn use_sampler(p: &mut Project, ti: usize, source: crate::sampler_load::SamplerS
     p.tracks[ti].soundfont = None;
     p.tracks[ti].epiano = None;
     p.tracks[ti].drums = None;
+    p.tracks[ti].deepwater = None;
     p.tracks[ti].bass808 = None;
     p.tracks[ti].hosted_instrument = 0;
 }
@@ -2262,6 +2264,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &Meters) {
                                 let piano = p.tracks[ti].epiano;
                                 let sampler = p.tracks[ti].sampler.clone();
                                 let has_drums = p.tracks[ti].drums.is_some();
+                                let has_deepwater = p.tracks[ti].deepwater.is_some();
                                 let has_bass808 = p.tracks[ti].bass808.is_some();
                                 let marbble_inst_name =
                                     p.tracks[ti].marbble_inst.as_ref().and_then(|m| {
@@ -2277,6 +2280,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &Meters) {
                                         marbble_inst_name.clone().unwrap_or_default()
                                     }
                                     _ if has_drums => tr("Drum Machine").to_string(),
+                                    _ if has_deepwater => "Deepwater".to_string(),
                                     _ if has_bass808 => "808 Bass".to_string(),
                                     _ if sampler.is_some() => {
                                         let name = sampler
@@ -2347,9 +2351,33 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &Meters) {
                                             p.tracks[ti].soundfont = None;
                                             p.tracks[ti].sampler = None;
                                             p.tracks[ti].drums = None;
+                                            p.tracks[ti].deepwater = None;
                                             p.tracks[ti].bass808 = None;
                                             p.tracks[ti].hosted_instrument = 0;
                                             ui.close();
+                                        }
+                                        if ui.button("Deepwater").clicked() {
+                                            p.tracks[ti].deepwater =
+                                                Some(crate::model::DeepwaterUse::default());
+                                            p.tracks[ti].epiano = None;
+                                            p.tracks[ti].soundfont = None;
+                                            p.tracks[ti].sampler = None;
+                                            p.tracks[ti].drums = None;
+                                            p.tracks[ti].bass808 = None;
+                                            p.tracks[ti].marbble_inst = None;
+                                            p.tracks[ti].hosted_instrument = 0;
+                                            s.show_deepwater = Some(ti);
+                                            ui.close();
+                                        }
+                                        if has_deepwater {
+                                            if ui.button(tr("Edit Deepwater…")).clicked() {
+                                                s.show_deepwater = Some(ti);
+                                                ui.close();
+                                            }
+                                            if ui.button(tr("Remove Deepwater")).clicked() {
+                                                p.tracks[ti].deepwater = None;
+                                                ui.close();
+                                            }
                                         }
                                         ui.separator();
                                         if ui.button("808 Bass").clicked() {

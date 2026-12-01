@@ -33,6 +33,7 @@ mod count_in;
 mod crash_log;
 pub mod cycle_area;
 mod daw_knob;
+mod deepwater_ui;
 pub mod diagnostics;
 mod drag_modes;
 mod drum_folder;
@@ -119,6 +120,7 @@ mod region_commands;
 mod region_edit;
 mod region_solo;
 mod rex_import;
+mod ripplegrid;
 mod ruler_marks;
 mod sampler_load;
 pub mod sampler_ui;
@@ -405,6 +407,10 @@ pub struct UiState {
     /// The track whose Drum Machine window is open, the selected pad, the pad being held by the
     /// mouse, and why the last sample could not be used.
     pub show_drum_machine: Option<usize>,
+    /// The track whose Deepwater window is open.
+    pub show_deepwater: Option<usize>,
+    /// Ripplegrid: the step grid over the selected track's Drum Machine.
+    pub ripple: ripplegrid::RippleState,
     pub drum_pad: usize,
     pub drum_held: Option<usize>,
     pub drum_error: Option<String>,
@@ -619,6 +625,8 @@ impl UiState {
             lantern: lantern::Lantern::default(),
             capstone: capstone_ui::Capstone::default(),
             show_drum_machine: None,
+            show_deepwater: None,
+            ripple: ripplegrid::RippleState::default(),
             drum_pad: 0,
             drum_held: None,
             drum_error: None,
@@ -2584,6 +2592,8 @@ impl eframe::App for App {
         eclipsa_ui::show(&ctx, &mut self.project, &mut self.ui);
         inkwave::show(&ctx, &mut self.project, &mut self.ui);
         lookout_ui::show(&ctx, &mut self.ui);
+        deepwater_ui::show(&ctx, &mut self.project, &mut self.ui);
+        ripplegrid::show(&ctx, &mut self.project, &mut self.ui);
         self.show_save_prompt(&ctx);
         self.show_revert_prompt(&ctx);
         self.show_migrate_prompt(&ctx);

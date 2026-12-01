@@ -499,6 +499,7 @@ const WINDOW: &[&str] = &[
     "MultiMeter",
     "Lantern",
     "Aria",
+    "Ripplegrid",
     "Video",
     "-",
     "Bring All to Front",
@@ -885,6 +886,7 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
         | "Eclipsa Audio…"
         | "Spatial Panner…"
         | "Aria"
+        | "Ripplegrid"
         | "Lantern" => true,
         "Delete Automation" => p
             .tracks
@@ -1397,6 +1399,7 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         "MultiMeter" => s.show_multimeter = !s.show_multimeter,
         "Capstone…" => crate::capstone_ui::toggle(s),
         "Aria" => s.aria.open = !s.aria.open,
+        "Ripplegrid" => crate::ripplegrid::toggle(s),
         // The ports are listed again whenever the window is opened.
         "Lantern" => {
             s.lantern.open = !s.lantern.open;
@@ -2416,7 +2419,8 @@ mod tests {
                         s.diagnostics_window.open,
                         s.lantern.open,
                         s.capstone.open,
-                        s.aria.open
+                        s.aria.open,
+                        s.ripple.open
                     )
                 ),
                 (

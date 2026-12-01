@@ -50,6 +50,43 @@ pub struct AriaState {
     errors: HashMap<u64, String>,
 }
 
+impl AriaState {
+    /// Returns a compact JSON summary of installed Aria voicebanks and resampler status for MCP.
+    pub fn mcp_summary(&self) -> serde_json::Value {
+        let voicebanks: Vec<serde_json::Value> = self
+            .banks
+            .iter()
+            .filter_map(|(path, res)| {
+                let bank = res.as_ref().ok()?;
+                let colors: Vec<&str> = bank.colors().into_iter().collect();
+                Some(serde_json::json!({
+                    "path": path.display().to_string(),
+                    "name": bank.name,
+                    "author": bank.author,
+                    "version": bank.version,
+                    "aliases": bank.aliases().len(),
+                    "subbanks": bank.subbank_count(),
+                    "colors": colors,
+                }))
+            })
+            .collect();
+        let active = self.default_bank.as_ref().map(|p| p.display().to_string());
+        let resampler = self
+            .resampler
+            .executable
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "native-psola".to_string());
+        serde_json::json!({
+            "active_voicebank": active,
+            "voicebanks": voicebanks,
+            "resampler": resampler,
+            "flags": self.resampler.flags,
+            "pending_renders": self.renders.len(),
+        })
+    }
+}
+
 pub fn ordered_notes(r: &Region) -> Vec<usize> {
     let mut notes: Vec<_> = r
         .notes

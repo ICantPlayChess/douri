@@ -131,6 +131,7 @@ pub fn import_audio_at(
         soundfont: None,
         sampler: None,
         epiano: None,
+        deepwater: None,
         drums: None,
         bass808: None,
         marbble_inst: None,
