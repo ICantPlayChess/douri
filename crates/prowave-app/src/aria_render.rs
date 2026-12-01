@@ -45,8 +45,20 @@ struct Timing {
 
 fn timing(phone: Phone<'_>, previous: Option<Phone<'_>>) -> Timing {
     let stretch = phone.stretch() * 0.001;
-    let full_lead = (phone.oto.preutterance * stretch).clamp(0.0, 2.0);
-    let overlap = phone.oto.overlap * stretch;
+    let base_pre = phone
+        .note
+        .data
+        .as_ref()
+        .and_then(|d| d.preutterance)
+        .map_or(phone.oto.preutterance, f64::from);
+    let base_ovl = phone
+        .note
+        .data
+        .as_ref()
+        .and_then(|d| d.overlap)
+        .map_or(phone.oto.overlap, f64::from);
+    let full_lead = (base_pre * stretch).clamp(0.0, 2.0);
+    let overlap = base_ovl * stretch;
     let mut lead = full_lead;
     if let Some(prev) = previous {
         let gap = phone.start - prev.end();
@@ -71,6 +83,45 @@ fn timing(phone: Phone<'_>, previous: Option<Phone<'_>>) -> Timing {
     }
 }
 
+fn phrase_cache() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<f32>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Vec<f32>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Partitions `line` into independent vocal phrases separated by gaps >= 0.25 s.
+fn split_phrases(line: &[AriaNote]) -> Vec<(f64, Vec<AriaNote>)> {
+    let mut groups: Vec<(f64, Vec<AriaNote>)> = Vec::new();
+    let mut cur_start = 0.0f64;
+    let mut cur_end = 0.0f64;
+    let mut cur: Vec<AriaNote> = Vec::new();
+    for note in line {
+        if cur.is_empty() {
+            cur_start = note.start;
+            cur_end = note.start + note.duration;
+            let mut shifted = note.clone();
+            shifted.start = 0.0;
+            cur.push(shifted);
+        } else if note.start - cur_end >= 0.25 {
+            groups.push((cur_start, std::mem::take(&mut cur)));
+            cur_start = note.start;
+            cur_end = note.start + note.duration;
+            let mut shifted = note.clone();
+            shifted.start = 0.0;
+            cur.push(shifted);
+        } else {
+            cur_end = cur_end.max(note.start + note.duration);
+            let mut shifted = note.clone();
+            shifted.start = (note.start - cur_start).max(0.0);
+            cur.push(shifted);
+        }
+    }
+    if !cur.is_empty() {
+        groups.push((cur_start, cur));
+    }
+    groups
+}
+
 pub(super) fn render(
     bank: &Voicebank,
     config: &Resampler,
@@ -90,6 +141,49 @@ pub(super) fn render(
             "render a phrase of at most {MAX_PHRASE_SECONDS} seconds"
         ));
     }
+    let phrases = split_phrases(line);
+    if phrases.len() > 1 {
+        let mut out = vec![0.0f32; frames(end).max(1) * 2];
+        for (offset, phrase) in phrases {
+            let key = super::fingerprint(bank, config, &phrase);
+            let pcm = if let Some(hit) = phrase_cache()
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&key).cloned())
+            {
+                hit
+            } else {
+                let rendered = render_single_phrase(bank, config, &phrase)?;
+                if let Ok(mut cache) = phrase_cache().lock() {
+                    if cache.len() >= 64 {
+                        cache.clear();
+                    }
+                    cache.insert(key, rendered.clone());
+                }
+                rendered
+            };
+            let start_frame = frames(offset);
+            for (i, &sample) in pcm.iter().enumerate() {
+                let dst = start_frame * 2 + i;
+                if let Some(slot) = out.get_mut(dst) {
+                    *slot += sample;
+                }
+            }
+        }
+        return Ok(out);
+    }
+    render_single_phrase(bank, config, line)
+}
+
+fn render_single_phrase(
+    bank: &Voicebank,
+    config: &Resampler,
+    line: &[AriaNote],
+) -> Result<Vec<f32>, String> {
+    let end = line
+        .iter()
+        .map(|n| n.start + n.duration)
+        .fold(0.0, f64::max);
     let mut phones = Vec::new();
     for (i, note) in line.iter().enumerate() {
         let aliases =

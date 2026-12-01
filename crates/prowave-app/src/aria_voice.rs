@@ -205,12 +205,49 @@ struct CharacterConfig {
     subbanks: Option<Vec<VoiceColor>>,
 }
 
+/// OpenUTAU DiffSinger voicebank configuration (`dsconfig.yaml`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct DiffSingerConfig {
+    pub acoustic: String,
+    pub vocoder: String,
+    pub variance: Option<String>,
+    pub dur: Option<String>,
+    pub phonemes: String,
+    pub sample_rate: u32,
+    pub hop_size: u32,
+    pub win_size: u32,
+    pub num_mel_bins: u32,
+    pub speakers: Vec<String>,
+}
+
+impl DiffSingerConfig {
+    pub fn parse_yaml(text: &str) -> Result<Self, String> {
+        let cfg: Option<Self> = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+        let mut cfg = cfg.unwrap_or_default();
+        if cfg.sample_rate == 0 {
+            cfg.sample_rate = 44_100;
+        }
+        if cfg.hop_size == 0 {
+            cfg.hop_size = 512;
+        }
+        if cfg.win_size == 0 {
+            cfg.win_size = 2048;
+        }
+        if cfg.num_mel_bins == 0 {
+            cfg.num_mel_bins = 128;
+        }
+        Ok(cfg)
+    }
+}
+
 #[derive(Debug)]
 pub struct Voicebank {
     pub name: String,
     pub author: String,
     pub version: String,
     pub image: Option<PathBuf>,
+    pub diffsinger: Option<DiffSingerConfig>,
     subbanks: Vec<VoiceColor>,
     aliases: BTreeMap<String, OtoEntry>,
     arpasing: BTreeMap<String, Vec<String>>,
@@ -246,6 +283,7 @@ impl Voicebank {
             author: String::new(),
             version: String::new(),
             image: None,
+            diffsinger: None,
             subbanks: config.subbanks.unwrap_or_default(),
             aliases: BTreeMap::new(),
             arpasing: phoneme::dictionary(&root)?,
@@ -284,10 +322,25 @@ impl Voicebank {
             bank.image = relative_asset(&image).map(|p| root.join(p));
         }
 
+        let ds_path = root.join("dsconfig.yaml");
+        let ds_bytes = read_optional_metadata(&ds_path)?;
+        let ds_text = ds_bytes
+            .as_deref()
+            .map(|b| decode_text(&ds_path, b, Some(encoding_rs::UTF_8)))
+            .transpose()?;
+        if let Some(ref text) = ds_text {
+            let ds_cfg = DiffSingerConfig::parse_yaml(text)
+                .map_err(|e| format!("{}: {e}", ds_path.display()))?;
+            bank.diffsinger = Some(ds_cfg);
+        }
+
         let mut files = Vec::new();
         find_otos(&root, &mut files, 0).map_err(|e| format!("{}: {e}", root.display()))?;
         files.sort();
         let mut hash = DefaultHasher::new();
+        if let Some(ref text) = ds_text {
+            text.hash(&mut hash);
+        }
         root.hash(&mut hash);
         yaml_text.hash(&mut hash);
         bank.arpasing.hash(&mut hash);
@@ -317,7 +370,7 @@ impl Voicebank {
                 }
             }
         }
-        if bank.aliases.is_empty() {
+        if bank.aliases.is_empty() && bank.diffsinger.is_none() {
             return Err(format!("{}: no usable oto.ini entries", root.display()));
         }
         bank.revision = hash.finish();
@@ -374,7 +427,17 @@ impl Voicebank {
             .into_iter()
             .next()?;
         let scale = 2.0_f64.powf(1.0 - f64::from(note.consonant_velocity()) / 100.0) * 0.001;
-        Some((oto.preutterance * scale, oto.overlap * scale))
+        let pre = note
+            .data
+            .as_ref()
+            .and_then(|d| d.preutterance)
+            .map_or(oto.preutterance, f64::from);
+        let ovl = note
+            .data
+            .as_ref()
+            .and_then(|d| d.overlap)
+            .map_or(oto.overlap, f64::from);
+        Some((pre * scale, ovl * scale))
     }
 
     #[cfg(test)]
@@ -708,6 +771,8 @@ fn fingerprint(bank: &Voicebank, resampler: &Resampler, line: &[AriaNote]) -> u6
                 .map(|v| v.map(f32::to_bits))
                 .hash(&mut hash);
             data.consonant_velocity.map(f32::to_bits).hash(&mut hash);
+            data.preutterance.map(f32::to_bits).hash(&mut hash);
+            data.overlap.map(f32::to_bits).hash(&mut hash);
             data.modulation.map(f32::to_bits).hash(&mut hash);
             data.tuning.to_bits().hash(&mut hash);
             let v = data.vibrato;
@@ -944,5 +1009,60 @@ subbanks:
         )
         .unwrap();
         assert!(audio.iter().any(|x| x.abs() > 0.1));
+    }
+
+    #[test]
+    fn dsconfig_yaml_parses_diffsinger_layout() {
+        let yaml = r#"
+acoustic: acoustic.onnx
+vocoder: vocoder.onnx
+variance: variance.onnx
+dur: dur.onnx
+phonemes: phonemes.txt
+sample_rate: 44100
+hop_size: 512
+win_size: 2048
+num_mel_bins: 128
+speakers:
+  - Normal
+  - Soft
+"#;
+        let cfg = DiffSingerConfig::parse_yaml(yaml).unwrap();
+        assert_eq!(cfg.acoustic, "acoustic.onnx");
+        assert_eq!(cfg.vocoder, "vocoder.onnx");
+        assert_eq!(cfg.variance.as_deref(), Some("variance.onnx"));
+        assert_eq!(cfg.dur.as_deref(), Some("dur.onnx"));
+        assert_eq!(cfg.sample_rate, 44100);
+        assert_eq!(cfg.hop_size, 512);
+        assert_eq!(cfg.speakers, vec!["Normal", "Soft"]);
+    }
+
+    #[test]
+    fn preutterance_and_overlap_overrides_update_timing_and_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path());
+        let bank = Voicebank::load(dir.path()).unwrap();
+        let mut note = AriaNote {
+            start: 0.0,
+            duration: 0.5,
+            pitch: 60,
+            velocity: 100,
+            lyric: "a".into(),
+            ..AriaNote::default()
+        };
+        let base_key = fingerprint(&bank, &Resampler::default(), std::slice::from_ref(&note));
+        let (base_pre, base_ovl) = bank.timing(std::slice::from_ref(&note), 0).unwrap();
+        assert!((base_pre - 0.01).abs() < 1e-6);
+        assert!(base_ovl.abs() < 1e-6);
+
+        let mut data = NoteData::default();
+        data.preutterance = Some(45.0);
+        data.overlap = Some(18.0);
+        note.data = Some(Arc::new(data));
+        let (new_pre, new_ovl) = bank.timing(std::slice::from_ref(&note), 0).unwrap();
+        assert!((new_pre - 0.045).abs() < 1e-6);
+        assert!((new_ovl - 0.018).abs() < 1e-6);
+        let new_key = fingerprint(&bank, &Resampler::default(), std::slice::from_ref(&note));
+        assert_ne!(base_key, new_key);
     }
 }

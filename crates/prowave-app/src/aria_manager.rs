@@ -28,6 +28,7 @@ enum Job {
     Install(PathBuf),
     Sequence(PathBuf),
     Preview(Arc<Voicebank>),
+    PreviewNote(Arc<Voicebank>, crate::aria_voice::AriaNote),
 }
 
 enum Done {
@@ -50,6 +51,11 @@ impl Job {
                 .map(|seq| Done::Sequence(path, seq)),
             Self::Preview(bank) => {
                 let note = bank.preview_note()?;
+                AriaRenderJob::new(bank, Resampler::default(), vec![note])
+                    .render()
+                    .map(Done::Preview)
+            }
+            Self::PreviewNote(bank, note) => {
                 AriaRenderJob::new(bank, Resampler::default(), vec![note])
                     .render()
                     .map(Done::Preview)
@@ -112,6 +118,16 @@ fn choose_bank(path: PathBuf, p: &mut Project, s: &mut UiState) {
     if s.aria.loaded.contains(&path) {
         s.aria.default_bank = Some(path);
         save(s);
+    }
+}
+
+pub(super) fn queue_note_preview(
+    s: &mut UiState,
+    bank: Arc<Voicebank>,
+    note: crate::aria_voice::AriaNote,
+) {
+    if s.aria.manager.queue.len() < 4 {
+        s.aria.manager.queue.push_back(Job::PreviewNote(bank, note));
     }
 }
 
@@ -312,6 +328,12 @@ fn bank_row(
                 if ui.button(tr("Test Voice")).clicked() {
                     *action = Some(Action::Job(Job::Preview(Arc::clone(bank))));
                 }
+                if let Some(ds) = &bank.diffsinger {
+                    ui.colored_label(theme::ACCENT_CYAN, tr("DiffSinger ONNX"));
+                    if !ds.speakers.is_empty() {
+                        ui.colored_label(theme::TEXT_MUTED, ds.speakers.join(", "));
+                    }
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 if !bank.author.is_empty() {
@@ -467,6 +489,30 @@ pub fn show(ctx: &Context, p: &mut Project, s: &mut UiState) {
                     if ui.button(tr("Import Sequence…")).clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("UST / USTX", &["ust", "ustx"]).pick_file() {
                             action = Some(Action::Job(Job::Sequence(path)));
+                        }
+                    }
+                    if let Some((ti, ri)) = setup_target(p, s) {
+                        if ui.button(tr("Export UST…")).clicked() {
+                            if let Ok(text) = crate::aria_import::export_ust(p, ti, ri) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("UTAU Sequence", &["ust"])
+                                    .set_file_name(format!("{}.ust", p.tracks[ti].regions[ri].name))
+                                    .save_file()
+                                {
+                                    let _ = std::fs::write(path, text);
+                                }
+                            }
+                        }
+                        if ui.button(tr("Export USTX…")).clicked() {
+                            if let Ok(text) = crate::aria_import::export_ustx(p, ti, ri) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("OpenUTAU Sequence", &["ustx"])
+                                    .set_file_name(format!("{}.ustx", p.tracks[ti].regions[ri].name))
+                                    .save_file()
+                                {
+                                    let _ = std::fs::write(path, text);
+                                }
+                            }
                         }
                     }
                 });

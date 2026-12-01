@@ -560,6 +560,179 @@ fn apply_curve(note: &mut SequenceNote, map: &TempoMap, origin: f64, ppq: f64, c
     }
 }
 
+/// Exports an Aria region as a standard UTAU `.ust` sequence (480 TPQN).
+pub fn export_ust(p: &crate::model::Project, ti: usize, ri: usize) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let track = p.tracks.get(ti).ok_or("track out of range")?;
+    let region = track.regions.get(ri).ok_or("region out of range")?;
+    let part = region.aria.as_ref();
+    let mut out = String::new();
+    let _ = writeln!(out, "[#SETTING]");
+    let _ = writeln!(out, "Tempo={:.2}", p.tempo);
+    let _ = writeln!(out, "Tracks=1");
+    let _ = writeln!(out, "ProjectName={}", region.name);
+    let mut notes = region.notes.clone();
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut cursor_ticks = 0i64;
+    let mut idx = 0usize;
+    for note in &notes {
+        let start_ticks = (f64::from(note.start) * 480.0).round().max(0.0) as i64;
+        if start_ticks > cursor_ticks {
+            let _ = writeln!(out, "[#{idx:04}]");
+            let _ = writeln!(out, "Length={}", start_ticks - cursor_ticks);
+            let _ = writeln!(out, "Lyric=R");
+            let _ = writeln!(out, "NoteNum=60");
+            idx += 1;
+        }
+        let dur_ticks = (f64::from(note.len) * 480.0).round().max(15.0) as i64;
+        let _ = writeln!(out, "[#{idx:04}]");
+        let _ = writeln!(out, "Length={dur_ticks}");
+        let lyric = if note.lyric.as_str().trim().is_empty() {
+            "a"
+        } else {
+            note.lyric.as_str().trim()
+        };
+        let _ = writeln!(out, "Lyric={lyric}");
+        let _ = writeln!(out, "NoteNum={}", note.pitch.min(127));
+        let data = note
+            .aria_id
+            .and_then(|id| part.and_then(|pt| pt.note_data.get(&id)));
+        let vel = data.and_then(|d| d.consonant_velocity).unwrap_or(100.0);
+        let _ = writeln!(out, "Velocity={vel:.0}");
+        if let Some(pre) = data.and_then(|d| d.preutterance) {
+            let _ = writeln!(out, "PreUtterance={pre:.1}");
+        }
+        if let Some(ovl) = data.and_then(|d| d.overlap) {
+            let _ = writeln!(out, "VoiceOverlap={ovl:.1}");
+        }
+        if let Some(d) = data {
+            let pitch = d.points(Parameter::PitchBend);
+            if !pitch.is_empty() {
+                let dur_ms = f64::from(note.len) * 60_000.0 / f64::from(p.tempo.max(20.0));
+                let pbs_x = f64::from(pitch[0].at) * dur_ms;
+                let pbs_y = pitch[0].value * 0.1;
+                let _ = writeln!(out, "PBS={pbs_x:.1};{pbs_y:.1}");
+                if pitch.len() > 1 {
+                    let pbw: Vec<String> = pitch
+                        .windows(2)
+                        .map(|w| format!("{:.1}", (f64::from(w[1].at - w[0].at) * dur_ms).max(1.0)))
+                        .collect();
+                    let pby: Vec<String> = pitch[1..]
+                        .iter()
+                        .map(|pt| format!("{:.1}", pt.value * 0.1))
+                        .collect();
+                    let _ = writeln!(out, "PBW={}", pbw.join(","));
+                    let _ = writeln!(out, "PBY={}", pby.join(","));
+                }
+            }
+            if d.vibrato.length > 0.0 {
+                let v = d.vibrato;
+                let _ = writeln!(
+                    out,
+                    "VBR={:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
+                    v.length, v.period, v.depth, v.fade_in, v.fade_out, v.phase, v.drift
+                );
+            }
+        }
+        cursor_ticks = start_ticks + dur_ticks;
+        idx += 1;
+    }
+    let _ = writeln!(out, "[#TRACKEND]");
+    Ok(out)
+}
+
+/// Exports an Aria region as an OpenUTAU `.ustx` YAML sequence (480 TPQN).
+pub fn export_ustx(p: &crate::model::Project, ti: usize, ri: usize) -> Result<String, String> {
+    use std::fmt::Write as _;
+    let track = p.tracks.get(ti).ok_or("track out of range")?;
+    let region = track.regions.get(ri).ok_or("region out of range")?;
+    let part = region.aria.as_ref();
+    let phonemizer = match part.map(|pt| pt.settings.phonemizer).unwrap_or_default() {
+        Phonemizer::JaVcv => "JapaneseVCVPhonemizer",
+        Phonemizer::JaCvvc => "JapaneseCVVCPhonemizer",
+        Phonemizer::EnArpasing => "EnglishArpasingPhonemizer",
+        Phonemizer::Auto => "DefaultPhonemizer",
+    };
+    let mut out = String::new();
+    let _ = writeln!(out, "name: {}", region.name);
+    let _ = writeln!(out, "ustx_version: '0.6'");
+    let _ = writeln!(out, "resolution: 480");
+    let _ = writeln!(out, "bpm: {:.2}", p.tempo);
+    let _ = writeln!(out, "tempos:");
+    let _ = writeln!(out, "- position: 0");
+    let _ = writeln!(out, "  bpm: {:.2}", p.tempo);
+    let _ = writeln!(out, "time_signatures:");
+    let _ = writeln!(out, "- bar_position: 0");
+    let _ = writeln!(out, "  beat_per_bar: {}", p.sig.0);
+    let _ = writeln!(out, "  beat_unit: {}", p.sig.1);
+    let _ = writeln!(out, "tracks:");
+    let _ = writeln!(out, "- phonemizer: {phonemizer}");
+    if let Some(color) = part
+        .map(|pt| pt.settings.voice_color.trim())
+        .filter(|c| !c.is_empty())
+    {
+        let _ = writeln!(out, "  voice_color_names: [{color}]");
+    }
+    let _ = writeln!(out, "voice_parts:");
+    let _ = writeln!(out, "- name: {}", region.name);
+    let _ = writeln!(out, "  position: 0");
+    let part_dur = (f64::from(region.len_bars) * f64::from(p.sig.0) * 480.0).round() as i64;
+    let _ = writeln!(out, "  duration: {}", part_dur.max(480));
+    let _ = writeln!(out, "  notes:");
+    let mut notes = region.notes.clone();
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for note in &notes {
+        let pos = (f64::from(note.start) * 480.0).round().max(0.0) as i64;
+        let dur = (f64::from(note.len) * 480.0).round().max(15.0) as i64;
+        let lyric = if note.lyric.as_str().trim().is_empty() {
+            "a"
+        } else {
+            note.lyric.as_str().trim()
+        };
+        let _ = writeln!(out, "  - position: {pos}");
+        let _ = writeln!(out, "    duration: {dur}");
+        let _ = writeln!(out, "    tone: {}", note.pitch.min(127));
+        let _ = writeln!(out, "    lyric: '{lyric}'");
+        if let Some(d) = note
+            .aria_id
+            .and_then(|id| part.and_then(|pt| pt.note_data.get(&id)))
+        {
+            let pitch = d.points(Parameter::PitchBend);
+            if !pitch.is_empty() {
+                let dur_ms = f64::from(note.len) * 60_000.0 / f64::from(p.tempo.max(20.0));
+                let _ = writeln!(out, "    pitch:");
+                let _ = writeln!(out, "      data:");
+                for pt in pitch {
+                    let shape = match pt.shape {
+                        prowave_project::aria::Shape::Linear => "l",
+                        prowave_project::aria::Shape::EaseIn => "i",
+                        prowave_project::aria::Shape::EaseOut => "o",
+                        prowave_project::aria::Shape::EaseInOut => "io",
+                    };
+                    let _ = writeln!(
+                        out,
+                        "      - {{x: {:.2}, y: {:.2}, shape: {shape}}}",
+                        f64::from(pt.at) * dur_ms,
+                        pt.value * 0.1
+                    );
+                }
+            }
+            if d.vibrato.length > 0.0 {
+                let v = d.vibrato;
+                let _ = writeln!(out, "    vibrato:");
+                let _ = writeln!(out, "      length: {:.1}", v.length);
+                let _ = writeln!(out, "      period: {:.1}", v.period);
+                let _ = writeln!(out, "      depth: {:.1}", v.depth);
+                let _ = writeln!(out, "      in: {:.1}", v.fade_in);
+                let _ = writeln!(out, "      out: {:.1}", v.fade_out);
+                let _ = writeln!(out, "      shift: {:.1}", v.phase);
+                let _ = writeln!(out, "      drift: {:.1}", v.drift);
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,5 +775,51 @@ voice_parts:
         assert_eq!(sequence.phonemizer, Some(Phonemizer::JaVcv));
         assert_eq!(sequence.notes[0].alias, "a か");
         assert_eq!(sequence.notes[0].data.voice_color.as_deref(), Some("Soft"));
+    }
+
+    #[test]
+    fn ust_and_ustx_export_round_trip() {
+        let mut p = crate::model::Project::empty();
+        let ti = p.add_track(crate::model::TrackKind::Aria);
+        let mut data = NoteData::default();
+        data.vibrato.length = 55.0;
+        data.preutterance = Some(30.0);
+        data.overlap = Some(12.0);
+        let mut part = crate::aria_voice::AriaPart::default();
+        let id = part.insert_data(std::sync::Arc::new(data));
+        p.tracks[ti].regions.push(crate::model::Region {
+            name: "Verse".into(),
+            start_bar: 1.0,
+            len_bars: 2.0,
+            notes: vec![crate::model::Note {
+                start: 1.0,
+                len: 1.0,
+                pitch: 64,
+                vel: 100,
+                lyric: crate::lyrics::Lyric::new("か"),
+                aria_id: Some(id),
+                ..Default::default()
+            }],
+            aria: Some(part),
+            controls: Vec::new(),
+            folder: None,
+            generated: None,
+            audio: None,
+            missing: None,
+            params: crate::model::RegionParams::default(),
+        });
+
+        let ust_text = export_ust(&p, ti, 0).unwrap();
+        let seq_ust = ust(&ust_text).unwrap();
+        assert_eq!(seq_ust.notes.len(), 1);
+        assert_eq!(seq_ust.notes[0].lyric, "か");
+        assert_eq!(seq_ust.notes[0].pitch, 64);
+        assert_eq!(seq_ust.notes[0].data.vibrato.length, 55.0);
+
+        let ustx_text = export_ustx(&p, ti, 0).unwrap();
+        let seq_ustx = ustx(&ustx_text).unwrap();
+        assert_eq!(seq_ustx.notes.len(), 1);
+        assert_eq!(seq_ustx.notes[0].lyric, "か");
+        assert_eq!(seq_ustx.notes[0].data.vibrato.length, 55.0);
     }
 }

@@ -508,6 +508,45 @@ pub fn edit_data(r: &mut Region, index: usize) -> Option<&mut NoteData> {
     part.note_data.get_mut(&new_id).map(Arc::make_mut)
 }
 
+/// Queues a fast single-note native PSOLA audition when clicking or drawing a vocal note.
+pub fn preview_note_audition(p: &Project, s: &mut UiState, ti: usize, ri: usize, note_idx: usize) {
+    let Some(region) = p.tracks.get(ti).and_then(|t| t.regions.get(ri)) else {
+        return;
+    };
+    let Some(part) = &region.aria else {
+        return;
+    };
+    let Some(bank) = part
+        .voicebank
+        .as_ref()
+        .and_then(|path| s.aria.banks.get(path))
+        .and_then(|r| r.as_ref().ok())
+        .cloned()
+    else {
+        return;
+    };
+    let Some(note) = region.notes.get(note_idx) else {
+        return;
+    };
+    let mut aria_note = AriaNote {
+        start: 0.0,
+        duration: (f64::from(note.len) * 60.0 / f64::from(p.tempo.max(20.0))).clamp(0.12, 0.75),
+        pitch: note.pitch,
+        velocity: note.vel,
+        lyric: note.lyric.as_str().trim().to_string(),
+        phoneme: note.phoneme.as_str().trim().to_string(),
+        voice_color: (!part.settings.voice_color.trim().is_empty())
+            .then(|| part.settings.voice_color.clone()),
+        phonemizer: part.settings.phonemizer,
+        tempo: p.tempo.max(20.0),
+        ..AriaNote::default()
+    };
+    if aria_note.lyric.is_empty() {
+        aria_note.lyric = "a".to_string();
+    }
+    manager::queue_note_preview(s, bank, aria_note);
+}
+
 fn import_sequence(seq: Sequence, path: &Path, p: &mut Project, s: &mut UiState) {
     let (ti, ri) = setup_target(p, s).unwrap_or_else(|| {
         let ti = active_track(p, s).unwrap_or_else(|| p.add_track(TrackKind::Aria));

@@ -640,16 +640,43 @@ fn note_property(ui: &mut Ui, label: &str, width: f32, control: Option<impl egui
     .inner
 }
 
-fn note_strip(ui: &mut Ui, note: Option<&mut Note>, len: f32) -> bool {
+fn note_strip(
+    ui: &mut Ui,
+    mut region: Option<&mut Region>,
+    focus: Option<usize>,
+    len: f32,
+) -> bool {
     let mut changed = false;
-    let enabled = note.is_some();
-    let mut placeholder = Note::default();
-    let note = note.unwrap_or(&mut placeholder);
+    let enabled = focus.and_then(|i| region.as_ref()?.notes.get(i)).is_some();
+    let mut note = focus
+        .and_then(|i| region.as_ref()?.notes.get(i).copied())
+        .unwrap_or_default();
+    let mut pre_ms = focus
+        .and_then(|i| region.as_ref()?.notes.get(i))
+        .and_then(|n| n.aria_id)
+        .and_then(|id| {
+            region
+                .as_ref()?
+                .aria
+                .as_ref()?
+                .note_data
+                .get(&id)?
+                .preutterance
+        })
+        .unwrap_or(0.0);
+    let mut ovl_ms = focus
+        .and_then(|i| region.as_ref()?.notes.get(i))
+        .and_then(|n| n.aria_id)
+        .and_then(|id| region.as_ref()?.aria.as_ref()?.note_data.get(&id)?.overlap)
+        .unwrap_or(0.0);
+    let mut note_changed = false;
+    let mut pre_changed = false;
+    let mut ovl_changed = false;
     egui::Frame::new()
         .fill(theme::CARD_BG)
         .inner_margin(egui::Margin::symmetric(8, 5))
         .show(ui, |ui| {
-            let text_width = ((ui.available_width() - 365.0) * 0.5).clamp(75.0, 145.0);
+            let text_width = ((ui.available_width() - 485.0) * 0.5).clamp(64.0, 128.0);
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 let mut number = |label, field: &mut f32, min, max| {
@@ -667,22 +694,22 @@ fn note_strip(ui: &mut Ui, note: Option<&mut Note>, len: f32) -> bool {
                     )
                 };
                 let start_max = (len - note.len).max(0.0);
-                changed |= number(tr("Start"), &mut note.start, 0.0, start_max);
+                note_changed |= number(tr("Start"), &mut note.start, 0.0, start_max);
                 let mut end = note.start + note.len;
                 let end_min = note.start + MIN_NOTE;
                 if number(tr("End"), &mut end, end_min, len.max(end_min)) {
                     note.len = end - note.start;
-                    changed = true;
+                    note_changed = true;
                 }
                 let length_max = (len - note.start).max(MIN_NOTE);
-                changed |= number(tr("Length"), &mut note.len, MIN_NOTE, length_max);
-                changed |= note_property(
+                note_changed |= number(tr("Length"), &mut note.len, MIN_NOTE, length_max);
+                note_changed |= note_property(
                     ui,
                     tr("Pitch"),
                     62.0,
                     enabled.then(|| egui::DragValue::new(&mut note.pitch).range(0..=127)),
                 );
-                changed |= note_property(
+                note_changed |= note_property(
                     ui,
                     tr("Velocity"),
                     68.0,
@@ -708,11 +735,54 @@ fn note_strip(ui: &mut Ui, note: Option<&mut Note>, len: f32) -> bool {
                         }),
                     ) {
                         *field = crate::lyrics::Lyric::new(&text);
-                        changed = true;
+                        note_changed = true;
                     }
                 }
+                pre_changed = note_property(
+                    ui,
+                    tr("Pre"),
+                    54.0,
+                    enabled.then(|| {
+                        egui::DragValue::new(&mut pre_ms)
+                            .speed(1.0)
+                            .range(0.0..=2000.0)
+                            .suffix("ms")
+                    }),
+                );
+                ovl_changed = note_property(
+                    ui,
+                    tr("Ovl"),
+                    54.0,
+                    enabled.then(|| {
+                        egui::DragValue::new(&mut ovl_ms)
+                            .speed(1.0)
+                            .range(-1000.0..=1000.0)
+                            .suffix("ms")
+                    }),
+                );
             });
         });
+    if enabled {
+        if let (Some(reg), Some(i)) = (region.as_deref_mut(), focus) {
+            if note_changed {
+                if let Some(dst) = reg.notes.get_mut(i) {
+                    *dst = note;
+                    changed = true;
+                }
+            }
+            if pre_changed || ovl_changed {
+                if let Some(data) = aria_track::edit_data(reg, i) {
+                    if pre_changed {
+                        data.preutterance = Some(pre_ms);
+                    }
+                    if ovl_changed {
+                        data.overlap = Some(ovl_ms);
+                    }
+                    changed = true;
+                }
+            }
+        }
+    }
     changed
 }
 
@@ -1337,18 +1407,24 @@ fn paint_grid(
 fn paint_timing(
     ui: &Ui,
     grid: &Grid<'_>,
-    p: &Project,
+    p: &mut Project,
     state: &aria_track::AriaState,
     target: Target,
-) {
+    focus: Option<usize>,
+) -> bool {
+    let mut changed = false;
     let region = &p.tracks[target.0].regions[target.1];
-    let Some(part) = &region.aria else { return };
+    let Some(part) = &region.aria else {
+        return false;
+    };
     let Some(bank) = state.bank(part.voicebank.as_deref()) else {
-        return;
+        return false;
     };
     let g = ui.painter_at(grid.rect);
     let origin = grid.seconds(0.0);
     let notes = aria_track::line_of(p, target.0, region, part);
+    let mut pending_pre: Option<(usize, f32)> = None;
+    let mut pending_ovl: Option<(usize, f32)> = None;
     for (i, note) in notes.iter().enumerate() {
         let onset = origin + note.start;
         let x = grid.x(grid.beat_at_seconds(onset));
@@ -1361,15 +1437,64 @@ fn paint_timing(
         let y = grid.y(f32::from(note.pitch)) + grid.key_h * 0.35;
         let pre_x = grid.x(grid.beat_at_seconds(onset - pre));
         let overlap_x = grid.x(grid.beat_at_seconds(onset - pre + overlap));
-        let col = theme::TEXT_MUTED;
+        let is_focused = focus == Some(i);
+        let col = if is_focused {
+            theme::ACCENT_BLUE
+        } else {
+            theme::TEXT_MUTED
+        };
         g.hline(pre_x..=x, y, Stroke::new(1.0, col));
-        g.vline(pre_x, y - 4.0..=y + 2.0, Stroke::new(1.0, col));
+        g.vline(
+            pre_x,
+            y - 5.0..=y + 3.0,
+            Stroke::new(if is_focused { 2.0 } else { 1.0 }, col),
+        );
         g.vline(
             overlap_x,
-            y - 2.0..=y + 2.0,
-            Stroke::new(1.0, theme::ACCENT_CYAN),
+            y - 3.0..=y + 3.0,
+            Stroke::new(if is_focused { 2.0 } else { 1.0 }, theme::ACCENT_CYAN),
         );
+        if is_focused {
+            let pre_rect = Rect::from_center_size(pos2(pre_x, y), vec2(8.0, 14.0));
+            let pre_resp = ui
+                .interact(pre_rect, ui.scope_id().with(("aria_pre", i)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if pre_resp.dragged() {
+                if let Some(pos) = pre_resp.interact_pointer_pos() {
+                    let sec = grid.seconds(grid.beat(pos.x));
+                    let new_pre_ms = ((onset - sec) * 1000.0).clamp(0.0, 2000.0) as f32;
+                    pending_pre = Some((i, new_pre_ms));
+                }
+            }
+            let ovl_rect = Rect::from_center_size(pos2(overlap_x, y), vec2(8.0, 14.0));
+            let ovl_resp = ui
+                .interact(ovl_rect, ui.scope_id().with(("aria_ovl", i)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if ovl_resp.dragged() {
+                if let Some(pos) = ovl_resp.interact_pointer_pos() {
+                    let sec = grid.seconds(grid.beat(pos.x));
+                    let new_ovl_ms = ((sec - (onset - pre)) * 1000.0).clamp(-1000.0, 1000.0) as f32;
+                    pending_ovl = Some((i, new_ovl_ms));
+                }
+            }
+        }
     }
+    if pending_pre.is_some() || pending_ovl.is_some() {
+        let reg = &mut p.tracks[target.0].regions[target.1];
+        if let Some((i, v)) = pending_pre {
+            if let Some(data) = aria_track::edit_data(reg, i) {
+                data.preutterance = Some(v);
+                changed = true;
+            }
+        }
+        if let Some((i, v)) = pending_ovl {
+            if let Some(data) = aria_track::edit_data(reg, i) {
+                data.overlap = Some(v);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length: f32) -> bool {
@@ -1485,7 +1610,11 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
         tracks_area::end_playhead_drag(p);
     }
     let region = &mut p.tracks[target.0].regions[target.1];
+    let prev_focus = dock.focus;
+    let prev_count = region.notes.len();
     let mut changed = grid_input(ui, &grid, region, dock);
+    let new_focus = dock.focus;
+    let new_count = region.notes.len();
     paint_notes(ui, &grid, dock, region, s.app_settings.display_middle_c);
     changed |= inline_text(ui, &grid, dock, region);
     let header = Rect::from_min_max(
@@ -1525,9 +1654,16 @@ fn canvas(ui: &mut Ui, p: &mut Project, s: &mut UiState, target: Target, length:
                 .on_hover_text(tr("Scroll Horizontally"));
         }
     });
+    let focus_for_timing = dock.focus;
+    let show_timing = dock.show_timing;
     changed |= expression_lane(ui, lane, &grid, dock, region);
-    if dock.show_timing {
-        paint_timing(ui, &grid, p, &s.aria, target);
+    if show_timing {
+        changed |= paint_timing(ui, &grid, p, &s.aria, target, focus_for_timing);
+    }
+    if new_focus != prev_focus || new_count > prev_count {
+        if let Some(idx) = new_focus {
+            aria_track::preview_note_audition(p, s, target.0, target.1, idx);
+        }
     }
     let x = grid.x((p.position_beats - origin) as f32);
     if x >= rect.left() && x <= rect.right() {
@@ -1551,7 +1687,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
     }
     s.note_editor_hovered(ui, area);
     let Some(target) = s.aria_dock.target(p) else {
-        note_strip(ui, None, 0.0);
+        note_strip(ui, None, None, 0.0);
         let create = aria_track::active_track(p, s).map(|_| tr("+ Create Aria Region"));
         let setup = tr("Import / Setup…");
         ui.vertical_centered(|ui| {
@@ -1687,11 +1823,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState) {
             .max_rect(right),
     );
     editor_ui.set_clip_rect(ui.clip_rect().intersect(right));
-    changed |= note_strip(
-        &mut editor_ui,
-        dock.focus.and_then(|i| region.notes.get_mut(i)),
-        length,
-    );
+    changed |= note_strip(&mut editor_ui, Some(region), dock.focus, length);
     if editor_ui.available_height() >= 100.0 {
         changed |= canvas(&mut editor_ui, p, s, target, length);
     }

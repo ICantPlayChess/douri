@@ -186,6 +186,10 @@ pub struct NoteData {
     pub expressions: [Option<f32>; 4],
     /// UTAU's consonant velocity is independent of MIDI velocity.
     pub consonant_velocity: Option<f32>,
+    /// Per-note `oto.ini` preutterance override in milliseconds (`None` = use voicebank `oto.ini`).
+    pub preutterance: Option<f32>,
+    /// Per-note `oto.ini` overlap override in milliseconds (`None` = use voicebank `oto.ini`).
+    pub overlap: Option<f32>,
     pub modulation: Option<f32>,
     pub vibrato: Vibrato,
     pub tuning: f32,
@@ -218,6 +222,12 @@ impl NoteData {
     pub fn normalize(&mut self) {
         if !self.tuning.is_finite() {
             self.tuning = 0.0;
+        }
+        if let Some(pre) = self.preutterance {
+            self.preutterance = pre.is_finite().then(|| pre.clamp(0.0, 2_000.0));
+        }
+        if let Some(ovl) = self.overlap {
+            self.overlap = ovl.is_finite().then(|| ovl.clamp(-1_000.0, 1_000.0));
         }
         let default = Vibrato::default();
         for (value, fallback) in [

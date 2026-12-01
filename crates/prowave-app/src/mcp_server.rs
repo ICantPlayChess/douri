@@ -767,25 +767,50 @@ impl McpEngine {
                 let mut notes_vec = Vec::new();
                 if let Some(notes) = args["notes"].as_array() {
                     for n in notes {
-                        let key = n["key"].as_u64().unwrap_or(60) as u8;
-                        let n_start = n["start"].as_f64().unwrap_or(0.0) as f32;
-                        let n_len = n["length"].as_f64().unwrap_or(1.0) as f32;
-                        let vel = n["velocity"].as_u64().unwrap_or(100) as u8;
+                        let key = n["pitch"]
+                            .as_u64()
+                            .or_else(|| n["key"].as_u64())
+                            .unwrap_or(60)
+                            .min(127) as u8;
+                        let n_start = n["start"].as_f64().unwrap_or(0.0).max(0.0) as f32;
+                        let n_len = n["len"]
+                            .as_f64()
+                            .or_else(|| n["length"].as_f64())
+                            .unwrap_or(1.0)
+                            .max(0.01) as f32;
+                        let vel = n["vel"]
+                            .as_u64()
+                            .or_else(|| n["velocity"].as_u64())
+                            .unwrap_or(100)
+                            .min(127) as u8;
+                        let lyric = n["lyric"]
+                            .as_str()
+                            .map(crate::lyrics::Lyric::new)
+                            .unwrap_or_default();
                         notes_vec.push(Note {
                             start: n_start,
                             len: n_len,
                             pitch: key,
                             vel,
+                            lyric,
                             ..Default::default()
                         });
                     }
                 }
                 let sig = p.sig;
                 let beats_per_bar = (sig.0 as f32) * 4.0 / (sig.1 as f32);
+                let start_bar = args["start_bar"]
+                    .as_f64()
+                    .map(|b| b as f32)
+                    .unwrap_or_else(|| (start as f32) / beats_per_bar + 1.0);
+                let len_bars = args["len_bars"]
+                    .as_f64()
+                    .map(|b| b as f32)
+                    .unwrap_or_else(|| (length as f32) / beats_per_bar);
                 let region = Region {
                     name,
-                    start_bar: (start as f32) / beats_per_bar,
-                    len_bars: (length as f32) / beats_per_bar,
+                    start_bar,
+                    len_bars,
                     notes: notes_vec,
                     controls: Vec::new(),
                     folder: None,
@@ -797,6 +822,7 @@ impl McpEngine {
                 };
                 let r_idx = p.tracks[ti].regions.len();
                 p.tracks[ti].regions.push(region);
+                s.tracks.selected = Some((ti, r_idx));
                 Ok(
                     json!({ "track_index": ti, "region_index": r_idx, "notes_count": p.tracks[ti].regions[r_idx].notes.len() }),
                 )
@@ -2172,6 +2198,31 @@ impl McpEngine {
                 Self::execute_tool("toggle_plugin_editor", args, p, s, meters)
             }
             "export.bounce" => Self::execute_tool("bounce_project", args, p, s, meters),
+            "ui.view" => {
+                if let Some(open) = args["new_track"].as_bool() {
+                    s.new_track.open = open;
+                }
+                if let Some(open) = args["aria_open"].as_bool() {
+                    s.aria.open = open;
+                }
+                if let Some(open) = args["plugin_manager"].as_bool() {
+                    s.show_plugin_manager = open;
+                }
+                if let Some(arr) = args["select_region"].as_array() {
+                    if let (Some(ti), Some(ri)) = (
+                        arr.first().and_then(|v| v.as_u64()),
+                        arr.get(1).and_then(|v| v.as_u64()),
+                    ) {
+                        s.tracks.selected = Some((ti as usize, ri as usize));
+                        p.selected_track = ti as usize;
+                    }
+                }
+                Ok(json!({
+                    "new_track": s.new_track.open,
+                    "aria_open": s.aria.open,
+                    "plugin_manager": s.show_plugin_manager,
+                }))
+            }
             _ => Err(format!("Unknown operation: {op}")),
         }
     }
