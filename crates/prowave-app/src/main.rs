@@ -4092,8 +4092,15 @@ fn main() -> eframe::Result {
             if !no_chooser_flag && !has_project_arg {
                 app.ui.chooser = Some(start_screen::Chooser::default());
             }
+            let mut skip_next = false;
             for arg in args.iter().filter(|a| !is_project(a)) {
-                if arg == "--play" {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                if arg == "--control" {
+                    skip_next = true;
+                } else if arg == "--play" {
                     app.project.playing = true;
                 } else if arg == "--piano" {
                     app.ui.bottom = Bottom::PianoRoll;
