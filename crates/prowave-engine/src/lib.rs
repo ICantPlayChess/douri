@@ -78,6 +78,7 @@ mod slipstream_alsa;
 mod slipstream_wasapi;
 mod soundfont;
 pub mod spectral;
+pub mod split_routing;
 pub mod stems;
 pub mod stress_bench;
 mod synth;

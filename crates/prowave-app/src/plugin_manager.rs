@@ -1,7 +1,10 @@
 //! Window > Plugin Manager (Logic Pro: Settings > Plug-in Manager), laid out as Logic's: the
 //! manufacturers in a list on the left ("Show All" first), the plug-ins of the chosen one in a
-//! table (Name, Type, Category, Manufacturer, Path, Status), a search field at the top right,
+//! table (Name, Type, Category, Manufacturer, Path, Status, Use), a search field at the top right,
 //! and the scan and Done buttons along the bottom.
+//!
+//! Plug-in hiding/filtering (`Use` toggle persisted to `plugin-manager.txt`) is adapted from
+//! `bramble-apps/echoes-pro-studio` (`crates/lg-host/src/scan.rs`, GPL-3.0, Bramble Office).
 use crate::hosted_plugins::{self, Scan};
 use crate::i18n::{tr, trf};
 use crate::mixer::PLUGIN_NOT_FOUND;
@@ -421,39 +424,66 @@ pub fn show(ctx: &egui::Context, p: &Project, s: &mut UiState) {
                     .max_height(220.0)
                     .show_rows(ui, ROW, rows.len(), |ui, range| {
                         for info in &rows[range] {
-                            let status_color = match info.status.as_str() {
-                                "Working" => theme::ACCENT_EMERALD,
-                                "Incompatible" => theme::ACCENT_AMBER,
-                                "Crashed" => theme::ACCENT_CRIMSON,
-                                _ => theme::TEXT_MUTED,
+                            let is_hidden = hosted_plugins::is_hidden(&info.format, &info.name);
+                            let status_color = if is_hidden {
+                                theme::TEXT_MUTED
+                            } else {
+                                match info.status.as_str() {
+                                    "Working" => theme::ACCENT_EMERALD,
+                                    "Incompatible" => theme::ACCENT_AMBER,
+                                    "Crashed" => theme::ACCENT_CRIMSON,
+                                    _ => theme::TEXT_MUTED,
+                                }
+                            };
+                            let status_label = if is_hidden {
+                                tr("Hidden")
+                            } else {
+                                info.status.as_str()
                             };
                             let status_tip = if info.latency.is_empty() {
-                                Some(info.status.clone())
+                                Some(status_label.to_string())
                             } else {
                                 Some(format!(
                                     "{}: {} ({}: {} samples)",
                                     tr("Type"),
-                                    info.status,
+                                    status_label,
                                     tr("Latency"),
                                     info.latency
                                 ))
                             };
                             let full_path = info.path.clone();
-                            row(
-                                ui,
-                                [
-                                    (egui::RichText::new(&info.name), Some(info.name.clone())),
-                                    (egui::RichText::new(&info.format), None),
-                                    (egui::RichText::new(&info.category), None),
-                                    (egui::RichText::new(&info.vendor), Some(info.vendor.clone())),
-                                    (egui::RichText::new(&info.path).weak(), Some(full_path)),
-                                    (
-                                        egui::RichText::new(&info.status).color(status_color),
-                                        status_tip,
-                                    ),
-                                ],
-                                widths,
-                            );
+                            ui.horizontal(|ui| {
+                                let mut use_plugin = !is_hidden;
+                                if ui
+                                    .checkbox(&mut use_plugin, "")
+                                    .on_hover_text(tr("Show in plug-in menus"))
+                                    .changed()
+                                {
+                                    hosted_plugins::set_hidden(
+                                        &info.format,
+                                        &info.name,
+                                        !use_plugin,
+                                    );
+                                }
+                                row(
+                                    ui,
+                                    [
+                                        (egui::RichText::new(&info.name), Some(info.name.clone())),
+                                        (egui::RichText::new(&info.format), None),
+                                        (egui::RichText::new(&info.category), None),
+                                        (
+                                            egui::RichText::new(&info.vendor),
+                                            Some(info.vendor.clone()),
+                                        ),
+                                        (egui::RichText::new(&info.path).weak(), Some(full_path)),
+                                        (
+                                            egui::RichText::new(status_label).color(status_color),
+                                            status_tip,
+                                        ),
+                                    ],
+                                    widths,
+                                );
+                            });
                         }
                     });
 

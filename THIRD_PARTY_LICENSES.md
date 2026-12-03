@@ -10,6 +10,11 @@ Dōri builds upon and incorporates open-source software, artwork, and resources 
 - **License**: GNU General Public License v3.0 or later (GPL-3.0-or-later)
 - **Description**: Real-time lock-free audio engine, egui user interface, mixer, and DSP effects.
 
+- **Project**: Echoes Pro Studio ([bramble-apps/echoes-pro-studio](https://github.com/bramble-apps/echoes-pro-studio))
+- **Authors**: Bramble Office
+- **License**: GNU General Public License v3.0 (GPL-3.0)
+- **Description**: Plug-in Manager hiding/filtering, Logic Pro / GarageBand parameter conversion curves (`logicmap.rs`), and dual-bus Stomp Board / Amp-Cabinet split routing (`split_routing.rs`).
+
 - **Project**: Yuri's Version ([yuribeats/prowave](https://github.com/yuribeats/prowave))
 - **Authors**: Yuri Beats contributors
 - **License**: GNU General Public License v3.0 or later (GPL-3.0-or-later)

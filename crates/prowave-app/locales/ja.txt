@@ -1277,3 +1277,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = UST を書き出す…
 Export USTX… = USTX を書き出す…
+Notes: {} = ノート: {}
+Hidden = 非表示
+Show in plug-in menus = プラグインメニューに表示

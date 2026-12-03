@@ -141,7 +141,7 @@ fn scrolled<R>(ui: &mut Ui, add_rows: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn show(ui: &mut Ui, search: &mut String) -> Option<Pick> {
     // The first time a picker opens, the installed plug-ins are listed in the background.
     crate::hosted_plugins::scan(false);
-    let catalog = crate::hosted_plugins::catalog();
+    let catalog = crate::hosted_plugins::catalog_visible();
     ui.set_min_width(196.0);
     ui.set_max_width(210.0);
     ui.add_sized(
