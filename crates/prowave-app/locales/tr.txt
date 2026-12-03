@@ -1264,3 +1264,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = UST Dışa Aktar…
 Export USTX… = USTX Dışa Aktar…
+Notes: {} = Nota: {}
+Hidden = Gizli
+Show in plug-in menus = Eklenti menülerinde göster

@@ -31,6 +31,7 @@ pub mod command_palette;
 mod control;
 mod count_in;
 mod crash_log;
+mod crest;
 pub mod cycle_area;
 mod daw_knob;
 mod deepwater_ui;
@@ -251,6 +252,8 @@ pub struct UiState {
     pub show_quick_help: bool,
     pub show_quick_help_window: bool,
     pub quick_help_query: String,
+    /// The note editor for audio (Crest).
+    pub crest: crest::CrestState,
     pub show_toolbar: bool,
     pub show_macro_window: bool,
     pub macro_controls: macro_controls::MacroControlsView,
@@ -526,6 +529,7 @@ impl UiState {
             show_quick_help: false,
             show_quick_help_window: false,
             quick_help_query: String::new(),
+            crest: crest::CrestState::default(),
             show_toolbar: false,
             show_macro_window: false,
             macro_controls: macro_controls::MacroControlsView::default(),
@@ -2594,6 +2598,7 @@ impl eframe::App for App {
         lookout_ui::show(&ctx, &mut self.ui);
         deepwater_ui::show(&ctx, &mut self.project, &mut self.ui);
         ripplegrid::show(&ctx, &mut self.project, &mut self.ui);
+        crest::show(&ctx, &mut self.project, &mut self.ui);
         self.show_save_prompt(&ctx);
         self.show_revert_prompt(&ctx);
         self.show_migrate_prompt(&ctx);
@@ -2708,6 +2713,7 @@ fn show_about_dialog(ctx: &egui::Context, ui_state: &mut UiState) {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.label("Based on fabox-os/Pro-Wave, with contributions and donor code from:");
+                ui.label("• bramble-apps/echoes-pro-studio (Bramble Office, GPL-3.0)");
                 ui.label("• yuribeats/prowave");
                 ui.label("• storytold/soundcraft");
                 ui.label("• Ardour");

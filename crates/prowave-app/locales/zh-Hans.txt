@@ -1277,3 +1277,6 @@ Ovl = 重叠
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = 导出 UST…
 Export USTX… = 导出 USTX…
+Notes: {} = 音符：{}
+Hidden = 已隐藏
+Show in plug-in menus = 在插件菜单中显示

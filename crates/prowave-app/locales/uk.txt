@@ -1277,3 +1277,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = Експортувати UST…
 Export USTX… = Експортувати USTX…
+Notes: {} = Нот: {}
+Hidden = Приховано
+Show in plug-in menus = Показувати в меню плагінів

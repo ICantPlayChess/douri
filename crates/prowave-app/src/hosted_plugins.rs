@@ -17,6 +17,10 @@
 //!   plug-in behind it. A plug-in is loaded the first time the engine needs it (the engine
 //!   knows the sample rate) and stays loaded while the app runs, so Undo can bring a removed
 //!   plug-in back with its settings.
+//! - **Plug-in Manager hiding/filtering**: adapted from `bramble-apps/echoes-pro-studio`
+//!   (`crates/lg-host/src/scan.rs`, GPL-3.0, Bramble Office). Hidden plug-ins are persisted to
+//!   `plugin-manager.txt` and excluded from the picker menus while remaining visible in the
+//!   Plug-in Manager.
 use prowave_engine::{BlockEffect, Fx, PluginInstrument, PLUGIN_BLOCK};
 use prowave_plugin_host as host;
 pub use prowave_plugin_host::{Format, Instance, PluginCategory, PluginInfo};
@@ -608,22 +612,39 @@ pub fn catalog() -> Vec<PluginInfo> {
     rack().catalog.clone()
 }
 
-/// The installed instrument plug-ins found so far.
-pub fn catalog_instruments() -> Vec<PluginInfo> {
+/// The installed plug-ins found so far, excluding those hidden in the Plug-in Manager.
+pub fn catalog_visible() -> Vec<PluginInfo> {
+    let hidden = hidden_set().lock().unwrap_or_else(|e| e.into_inner());
     rack()
         .catalog
         .iter()
-        .filter(|info| info.is_instrument())
+        .filter(|info| !hidden.contains(&plugin_key(info.format.name(), &info.name)))
         .cloned()
         .collect()
 }
 
-/// The installed audio effect plug-ins found so far.
-pub fn catalog_effects() -> Vec<PluginInfo> {
+/// The installed instrument plug-ins found so far, excluding hidden ones.
+pub fn catalog_instruments() -> Vec<PluginInfo> {
+    let hidden = hidden_set().lock().unwrap_or_else(|e| e.into_inner());
     rack()
         .catalog
         .iter()
-        .filter(|info| !info.is_instrument())
+        .filter(|info| {
+            info.is_instrument() && !hidden.contains(&plugin_key(info.format.name(), &info.name))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The installed audio effect plug-ins found so far, excluding hidden ones.
+pub fn catalog_effects() -> Vec<PluginInfo> {
+    let hidden = hidden_set().lock().unwrap_or_else(|e| e.into_inner());
+    rack()
+        .catalog
+        .iter()
+        .filter(|info| {
+            !info.is_instrument() && !hidden.contains(&plugin_key(info.format.name(), &info.name))
+        })
         .cloned()
         .collect()
 }
@@ -995,6 +1016,69 @@ pub fn save_custom_paths(paths: &[PathBuf]) {
             .collect::<Vec<_>>()
             .join("\n");
         let _ = std::fs::write(file, content);
+    }
+}
+
+/// Stable key for a plug-in entry in the Plug-in Manager (`Format:Name`).
+fn plugin_key(format_name: &str, name: &str) -> String {
+    format!("{format_name}:{name}")
+}
+
+/// The file remembering plug-ins hidden from the picker menus (adapted from
+/// `bramble-apps/echoes-pro-studio`, `crates/lg-host/src/scan.rs`).
+#[cfg(not(test))]
+fn hidden_plugins_file() -> Option<PathBuf> {
+    Some(crate::recent_files::config_dir()?.join("plugin-manager.txt"))
+}
+
+#[cfg(test)]
+fn hidden_plugins_file() -> Option<PathBuf> {
+    None
+}
+
+fn hidden_set() -> &'static Mutex<std::collections::HashSet<String>> {
+    static HIDDEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    HIDDEN.get_or_init(|| {
+        let set = hidden_plugins_file()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Mutex::new(set)
+    })
+}
+
+/// Whether `format_name` / `name` is currently hidden from the plug-in picker menus.
+pub fn is_hidden(format_name: &str, name: &str) -> bool {
+    hidden_set()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&plugin_key(format_name, name))
+}
+
+/// Hides or unhides a plug-in from the picker menus and persists the choice.
+pub fn set_hidden(format_name: &str, name: &str, hide: bool) {
+    let key = plugin_key(format_name, name);
+    let mut guard = hidden_set().lock().unwrap_or_else(|e| e.into_inner());
+    let changed = if hide {
+        guard.insert(key)
+    } else {
+        guard.remove(&key)
+    };
+    if changed {
+        if let Some(file) = hidden_plugins_file() {
+            if let Some(parent) = file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let mut lines: Vec<&str> = guard.iter().map(String::as_str).collect();
+            lines.sort_unstable();
+            let _ = std::fs::write(file, lines.join("\n"));
+        }
     }
 }
 

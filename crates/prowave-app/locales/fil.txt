@@ -1277,3 +1277,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = I-export ang UST…
 Export USTX… = I-export ang USTX…
+Notes: {} = Nota: {}
+Hidden = Nakatago
+Show in plug-in menus = Ipakita sa mga menu ng plug-in

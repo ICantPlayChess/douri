@@ -3999,7 +3999,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
                 (flex_hit, resp.drag_started_by(egui::PointerButton::Primary))
             {
                 v.flex_drag = Some((ti, ri, marker, secs));
-                s.flex.dragging = true;
+                s.flex.marker_dragging = true;
             }
             let flex_own = v
                 .flex_drag
@@ -4022,7 +4022,7 @@ pub fn show(ui: &mut Ui, p: &mut Project, s: &mut UiState, meters: &crate::mixer
                 }
                 if resp.drag_stopped() {
                     v.flex_drag = None;
-                    s.flex.dragging = false;
+                    s.flex.marker_dragging = false;
                     moved = true;
                 }
             } else if fade_tool {

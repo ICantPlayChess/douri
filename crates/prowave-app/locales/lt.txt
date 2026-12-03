@@ -1277,3 +1277,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = Eksportuoti UST…
 Export USTX… = Eksportuoti USTX…
+Notes: {} = Natų: {}
+Hidden = Paslėptas
+Show in plug-in menus = Rodyti įskiepių meniu

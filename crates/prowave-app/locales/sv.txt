@@ -1277,3 +1277,6 @@ Ovl = Ovl
 DiffSinger ONNX = DiffSinger ONNX
 Export UST… = Exportera UST…
 Export USTX… = Exportera USTX…
+Notes: {} = Noter: {}
+Hidden = Dold
+Show in plug-in menus = Visa i insticksmenyer

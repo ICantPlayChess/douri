@@ -902,6 +902,7 @@ pub(crate) fn enabled(label: &str, p: &Project, s: &crate::UiState) -> bool {
         "Paste" => crate::region_edit::can_paste(p, &s.region_clip),
         "Paste Replace" => crate::region_edit::can_paste(p, &s.region_clip),
         "Select All" | "Invert Selection" => p.tracks.iter().any(|t| !t.regions.is_empty()),
+        "Show Flex Editor" => crate::crest::can_open(p, s),
         "Set Region Start to Playhead" => crate::region_commands::can_set_start(p, &s.tracks),
         "Set Region End to Playhead" => crate::region_commands::can_set_end(p, &s.tracks),
         "Repeat…" | "Rename Regions" => {
@@ -1430,6 +1431,7 @@ pub(crate) fn apply(label: &str, p: &mut Project, s: &mut crate::UiState) {
         "Show Quick Help" | "Quick Help" => s.show_quick_help = !s.show_quick_help,
         "Quick Help Window" => s.show_quick_help_window = !s.show_quick_help_window,
         "Diagnostics…" => s.diagnostics_window.open = !s.diagnostics_window.open,
+        "Show Flex Editor" => crate::crest::toggle(p, s),
         "Show Toolbar" => s.show_toolbar = !s.show_toolbar,
         "Show Project Notes" => s.show_notes = !s.show_notes,
         "Enable Collaborate" => s.collaborate_enabled = !s.collaborate_enabled,
@@ -2420,7 +2422,7 @@ mod tests {
                         s.lantern.open,
                         s.capstone.open,
                         s.aria.open,
-                        s.ripple.open
+                        (s.ripple.open, s.crest.open)
                     )
                 ),
                 (
